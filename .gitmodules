@@ -1,0 +1,3 @@
+[submodule "libanthy"]
+	path = libanthy
+	url = https://github.com/kazuwai1/libanthy-x68k.git

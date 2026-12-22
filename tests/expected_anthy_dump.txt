@@ -1,0 +1,131 @@
+test_anthy_dump v1 sentences=10
+sentence=0 input_sjis=82a982f182b6 segments=1
+segment=0.0 seg_len=3 candidates=5
+candidate=0.0.0 sjis=8ab482b6
+candidate=0.0.1 sjis=8abf8e9a
+candidate=0.0.2 sjis=8ab28e96
+candidate=0.0.3 sjis=82a982f182b6
+candidate=0.0.4 sjis=834a83938357
+sentence=1 input_sjis=82ab82e582a482cd82a282a282c482f182ab82c582b782cb segments=3
+segment=1.0 seg_len=4 candidates=4
+candidate=1.0.0 sjis=8da193fa82cd
+candidate=1.0.1 sjis=82ab82e582a482cd
+candidate=1.0.2 sjis=834c8387834582cd
+candidate=1.0.3 sjis=834c83878345836e
+segment=1.1 seg_len=2 candidates=7
+candidate=1.1.0 sjis=82a282a2
+candidate=1.1.1 sjis=97c782a2
+candidate=1.1.2 sjis=94d1
+candidate=1.1.3 sjis=88e0
+candidate=1.1.4 sjis=8cbe82a2
+candidate=1.1.5 sjis=895d82a2
+candidate=1.1.6 sjis=83438343
+segment=1.2 seg_len=6 candidates=3
+candidate=1.2.0 sjis=93568b4382c582b782cb
+candidate=1.2.1 sjis=82c482f182ab82c582b782cb
+candidate=1.2.2 sjis=83658393834c83668358836c
+sentence=2 input_sjis=82ed82bd82b582cd82aa82ad82b982a282c582b7 segments=2
+segment=2.0 seg_len=4 candidates=5
+candidate=2.0.0 sjis=8e8482cd
+candidate=2.0.1 sjis=82ed82bd82b582cd
+candidate=2.0.2 sjis=936e82b582cd
+candidate=2.0.3 sjis=838f835e835682cd
+candidate=2.0.4 sjis=838f835e8356836e
+segment=2.1 seg_len=6 candidates=3
+candidate=2.1.0 sjis=8a7790b682c582b7
+candidate=2.1.1 sjis=82aa82ad82b982a282c582b7
+candidate=2.1.2 sjis=834b834e835a834383668358
+sentence=3 input_sjis=82c682a482ab82e582a482c982a282ab82dc82b7 segments=2
+segment=3.0 seg_len=6 candidates=4
+candidate=3.0.0 sjis=938c8b9e82c9
+candidate=3.0.1 sjis=82c682a482ab82e582a482c9
+candidate=3.0.2 sjis=83678345834c8387834582c9
+candidate=3.0.3 sjis=83678345834c83878345836a
+segment=3.1 seg_len=4 candidates=5
+candidate=3.1.0 sjis=82a282ab82dc82b7
+candidate=3.1.1 sjis=8d7382ab82dc82b7
+candidate=3.1.2 sjis=90b682ab82dc82b7
+candidate=3.1.3 sjis=90c082ab82dc82b7
+candidate=3.1.4 sjis=8343834c837d8358
+sentence=4 input_sjis=82a082b582bd82a082df82aa82d382e982c582b582e582a4 segments=3
+segment=4.0 seg_len=3 candidates=5
+candidate=4.0.0 sjis=96be93fa
+candidate=4.0.1 sjis=9255
+candidate=4.0.2 sjis=9ded
+candidate=4.0.3 sjis=82a082b582bd
+candidate=4.0.4 sjis=83418356835e
+segment=4.1 seg_len=3 candidates=4
+candidate=4.1.0 sjis=894a82aa
+candidate=4.1.1 sjis=82a082df82aa
+candidate=4.1.2 sjis=8341838182aa
+candidate=4.1.3 sjis=83418381834b
+segment=4.2 seg_len=6 candidates=6
+candidate=4.2.0 sjis=8d7e82e982c582b582e582a4
+candidate=4.2.1 sjis=905582e982c582b582e582a4
+candidate=4.2.2 sjis=82d382e982c582b582e582a4
+candidate=4.2.3 sjis=8cc382c582b582e582a4
+candidate=4.2.4 sjis=8374838b82c582b582e582a4
+candidate=4.2.5 sjis=8374838b8366835683878345
+sentence=5 input_sjis=82c982d982f182b282cc82d682f182a982f1 segments=2
+segment=5.0 seg_len=5 candidates=4
+candidate=5.0.0 sjis=93fa967b8cea82cc
+candidate=5.0.1 sjis=82c982d982f182b282cc
+candidate=5.0.2 sjis=836a837a8393835382cc
+candidate=5.0.3 sjis=836a837a83938353836d
+segment=5.1 seg_len=4 candidates=3
+candidate=5.1.0 sjis=95cf8ab7
+candidate=5.1.1 sjis=82d682f182a982f1
+candidate=5.1.2 sjis=83778393834a8393
+sentence=6 input_sjis=82c582f182b582e182cc82b682a982f182f082b582e782d782e9 segments=3
+segment=6.0 seg_len=5 candidates=4
+candidate=6.0.0 sjis=93648ed482cc
+candidate=6.0.1 sjis=82c582f182b582e182cc
+candidate=6.0.2 sjis=836683938356838382cc
+candidate=6.0.3 sjis=8366839383568383836d
+segment=6.1 seg_len=4 candidates=4
+candidate=6.1.0 sjis=8e9e8ad482f0
+candidate=6.1.1 sjis=82b682a982f182f0
+candidate=6.1.2 sjis=8357834a839382f0
+candidate=6.1.3 sjis=8357834a83938392
+segment=6.2 seg_len=4 candidates=3
+candidate=6.2.0 sjis=92b282d782e9
+candidate=6.2.1 sjis=82b582e782d782e9
+candidate=6.2.2 sjis=835683898378838b
+sentence=7 input_sjis=82a982ea82cd82d982f182f082e682f182c582a282dc82b7 segments=3
+segment=7.0 seg_len=3 candidates=4
+candidate=7.0.0 sjis=94de82cd
+candidate=7.0.1 sjis=82a982ea82cd
+candidate=7.0.2 sjis=834a838c82cd
+candidate=7.0.3 sjis=834a838c836e
+segment=7.1 seg_len=3 candidates=4
+candidate=7.1.0 sjis=967b82f0
+candidate=7.1.1 sjis=82d982f182f0
+candidate=7.1.2 sjis=837a839382f0
+candidate=7.1.3 sjis=837a83938392
+segment=7.2 seg_len=6 candidates=8
+candidate=7.2.0 sjis=93c782f182c582a282dc82b7
+candidate=7.2.1 sjis=8cc482f182c582a282dc82b7
+candidate=7.2.2 sjis=82e682f182c582a282dc82b7
+candidate=7.2.3 sjis=8e6c82f182c582a282dc82b7
+candidate=7.2.4 sjis=3482f182c582a282dc82b7
+candidate=7.2.5 sjis=825382f182c582a282dc82b7
+candidate=7.2.6 sjis=975d82f182c582a282dc82b7
+candidate=7.2.7 sjis=8388839383668343837d8358
+sentence=8 input_sjis=82b382ad82e782cc82ab82b982c2 segments=2
+segment=8.0 seg_len=4 candidates=4
+candidate=8.0.0 sjis=8df782cc
+candidate=8.0.1 sjis=82b382ad82e782cc
+candidate=8.0.2 sjis=8354834e838982cc
+candidate=8.0.3 sjis=8354834e8389836d
+segment=8.1 seg_len=3 candidates=3
+candidate=8.1.0 sjis=8b4790df
+candidate=8.1.1 sjis=82ab82b982c2
+candidate=8.1.2 sjis=834c835a8363
+sentence=9 input_sjis=8352839383738385815b835e82cc8376838d834f83898380 segments=2
+segment=9.0 seg_len=7 candidates=3
+candidate=9.0.0 sjis=8352839383738385815b835e82cc
+candidate=9.0.1 sjis=82b182f182d282e3815b82bd82cc
+candidate=9.0.2 sjis=8352839383738385815b835e836d
+segment=9.1 seg_len=5 candidates=2
+candidate=9.1.0 sjis=8376838d834f83898380
+candidate=9.1.1 sjis=82d582eb82ae82e782de

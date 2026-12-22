@@ -1,0 +1,12 @@
+# Build products
+*.sys
+*.elf
+*.o
+*.a
+
+# Host test build directory
+tests/build/
+
+# Editor / OS noise
+*~
+.DS_Store
