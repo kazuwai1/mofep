@@ -22,9 +22,9 @@
 # elf2x68k.py, generating the relocation table.  PATH must contain
 # the elf2x68k bin directory so ld.x can find m68k-xelf-ld.bfd.
 
-ELF2X68K ?= $(HOME)/workspace/elf2x68k/m68k-xelf
-CC       := $(ELF2X68K)/bin/m68k-xelf-gcc
-export PATH := $(ELF2X68K)/bin:$(PATH)
+ELF2X68K ?=
+CC       := m68k-xelf-gcc
+#export PATH := $(ELF2X68K)/bin:$(PATH)
 
 # libanthy project location.  Default is the sibling checkout
 # ../libanthy-x68k (three-project layout).  When libanthy is
