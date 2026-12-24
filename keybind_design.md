@@ -112,8 +112,8 @@ CONVERT2      = NULL
 - **Ctrl+英数字**: `CTRL+0`〜`CTRL+9`、`CTRL+A`〜`CTRL+Z` を定義可能にする（XFの無い普通のキーボード向け、2026-12-21 Yasue指示）。a-zとA-Zは別々に定義できなくてよい（大文字小文字区別なし）
   - 注意: Ctrl+英数字はアプリ側（エディタ等）の制御コードと衝突しうる。FEP ONの間はFEPが横取りするのが前提で、割り当ては利用者の責任とする。空入力時の透過（BS/DEL/カーソル）とは別扱い
   - コード衝突の注意: 端末コードとしては `CTRL+I`＝Tab、`CTRL+M`＝Enter（CR）、`CTRL+H`＝BS、`CTRL+[`＝Esc と同じコードになる。myfepのキー判定はscanコード＋修飾状態が基本なので区別できる可能性があるが、drainで回収したasciiのみのバイト（scanなし）では区別できない。区別できない経路がある間はこれらの割り当てを避けるのが安全（下記XF無し向けサンプルでも避けている）
-  - Ctrl+数字のasciiは実機確認済み（keyprobe2、2026-12-21）: Ctrl+1〜9はscan `$02`〜`$0A`、Ctrl+0はscan `$0B`、いずれもascii=`$00`、SFTSNS=`$02`。asciiが数字にならないため、drain回収バイトが数字入力に混入する心配はない（判定はscanで行う）
-- `CTRL+SPACE` と `CTRL+BACKSLASH`（uum／uim-anthyのON/OFF）は定義可能（gas34）。実機値（keyprobe2）: Ctrl+SPACEはscan `$35` ascii `$20`、Ctrl+\（¥キー）はscan `$0E` ascii `$1C`、どちらもSFTSNS `$02`。Ctrl+SPACEは既存キー名 `SPACE` の修飾付きで書け、`BACKSLASH` キー名を新設した。XF無し向けサンプルのON/OFFは、文節伸長のCtrl+Oと被るcanuum式Ctrl+Oを避け、エディタのset-markとぶつかりうるCtrl+SPACEも避けて、`CTRL+BACKSLASH` を採用する（2026-12-21 Yasue決定）。`CTRL+^`（コード入力）等の他の記号キーは未対応のまま
+  - Ctrl+数字のasciiは実機確認済み（2026-12-21）: Ctrl+1〜9はscan `$02`〜`$0A`、Ctrl+0はscan `$0B`、いずれもascii=`$00`、SFTSNS=`$02`。asciiが数字にならないため、drain回収バイトが数字入力に混入する心配はない（判定はscanで行う）
+- `CTRL+SPACE` と `CTRL+BACKSLASH`（uum／uim-anthyのON/OFF）は定義可能（gas34）。実機値: Ctrl+SPACEはscan `$35` ascii `$20`、Ctrl+\（¥キー）はscan `$0E` ascii `$1C`、どちらもSFTSNS `$02`。Ctrl+SPACEは既存キー名 `SPACE` の修飾付きで書け、`BACKSLASH` キー名を新設した。XF無し向けサンプルのON/OFFは、文節伸長のCtrl+Oと被るcanuum式Ctrl+Oを避け、エディタのset-markとぶつかりうるCtrl+SPACEも避けて、`CTRL+BACKSLASH` を採用する（2026-12-21 Yasue決定）。`CTRL+^`（コード入力）等の他の記号キーは未対応のまま
 - 逃げ道としてscanコード直指定も用意する（例: `SCAN_55`）。未知キーボードでキー名に無いキーを使いたい場合用。修飾との組み合わせも可（例: `CTRL+SCAN_55`）
 - 未定義の明示: `NULL`（上記「未定義の明示」節参照）
 

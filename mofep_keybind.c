@@ -1,7 +1,7 @@
 /* mofep_keybind.c - MoFEP key-definition (single-source, from gas41;
  * formerly myfep_keybind34.c - key-definition file support (gas34, 2026-12-21)
  *
- * gas34: BACKSLASH key name (scan $0E, keyprobe2 hardware:
+ * gas34: BACKSLASH key name (scan $0E, hardware check:
  * CTRL+BACKSLASH scan=$0E ascii=$1C SFTSNS=$02; CTRL+SPACE
  * scan=$35 ascii=$20) and CANCEL_CONVERSION tabled as
  * function 18 (default slot1=ESC, slot2/3=NULL, so e.g.
@@ -37,7 +37,7 @@
  *   kind: 0 NULL (empty slot), 1 scan-key definition
  *   scan: KEYINP scan code; ascii: expected ascii byte or 0
  * Matching is primarily by scan code (CTRL+digit ascii is
- * $00 on hardware, keyprobe2 2026-12-21: CTRL+1..9 scan
+ * $00 on hardware, hardware, 2026-12-21: CTRL+1..9 scan
  * $02..$0A, CTRL+0 scan $0B, all ascii $00 SFTSNS $02, so
  * no drain-recovered byte can masquerade as a digit; and
  * CTRL+letter is told
@@ -270,9 +270,9 @@ struct kb_key_name {
 
 /* Scan codes: XF1-5 $55-$59, OPT.1 $72, OPT.2 $73, SPACE $35,
  * ENTER $1D, ESC $01, BS $0F, DEL $37, cursor $3B-$3E and
- * F1-F10 $63-$6C are confirmed (keyprobe1 / hardware / XEiJ
+ * F1-F10 $63-$6C are confirmed (hardware / XEiJ
  * table).  BACKSLASH (yen key) scan $0E confirmed by
- * keyprobe2 hardware 2026-12-21 (CTRL+BACKSLASH ascii $1C,
+ * hardware, 2026-12-21 (CTRL+BACKSLASH ascii $1C,
  * CTRL+SPACE scan $35 ascii $20).  HOME $36 and CLR $3F
  * likewise; END is mapped to
  * the UNDO key $41 (X68000 has no END key; unconfirmed on
@@ -431,7 +431,7 @@ static int kb_parse_line(const char *p, const char *end)
 		newslot.kind = 1;
 		newslot.scan = (unsigned char)scan;
 		/* ascii: CTRL+A..Z = $01..$1A; CTRL+digit ascii
-		 * is $00 (keyprobe2 hardware), match by scan */
+		 * is $00 (hardware), match by scan */
 		newslot.ascii = (c >= 'A' && c <= 'Z')
 			? (unsigned char)(c - 'A' + 1) : 0;
 		kb_slots[func][slot] = newslot;

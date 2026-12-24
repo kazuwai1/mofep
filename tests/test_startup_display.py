@@ -58,10 +58,10 @@ header = read("mofep.h")
 # English form; version in sync with header.
 contains(
     gas,
-    '"\\r\\nJapanese Front-End Processor MoFEP for X68000 version 0.1\\r\\n"',
+    '"\\r\\nJapanese Front-End Processor MoFEP for X68000 version 0.1.1\\r\\n"',
     "banner with leading newline",
 )
-contains(header, '#define MOFEP_VERSION "0.1"', "version")
+contains(header, '#define MOFEP_VERSION "0.1.1"', "version")
 not_contains(gas, "MYFEP_ANTHY", "old debug banner")
 
 # /V parsing sets the shared flag; option paths print only under /V.

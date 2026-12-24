@@ -84,7 +84,53 @@ keyctrl_handler:
    消費せずにキーコード (scan<<8|ascii) を返す。
    IOCSにキーが無い場合のみ、旧CONバッファに残った
    asciiバイトをND_INPUT先読みで確認する (消費するキーが
-   IOCS側に無いので安全)。 */
+   IOCS側に無いので安全)。
+
+   em.x freeze: em.x appears to
+   decide "key waiting" from the ascii byte alone, so an
+   ascii=0 head key (CTRL release $F100 left by the ON
+   toggle, XF/cursor/toggle keys) never makes it call MD=0
+   and blocks the queue head for good.  Hybrid fix:
+   (a) modifier press/release events that kc_loop would
+       discard anyway (SHIFT/CTRL press $70/$71, releases
+       $F0-$F3) are consumed here and the next key is peeked
+       again (bounded; on exhaustion answer 0 and let the
+       next poll continue, never block in the peek).
+       OPT.1/OPT.2 press ($72/$73) is NOT consumed: it can
+       be bound to a function (e.g. CONVERT3 = OPT2).
+       Modifier state itself stays available via _B_SFTSNS
+       / MD=2 / MD=3, so eating the event loses nothing.
+   (b) a remaining ascii=0 key is answered with a dummy
+       $01 in the low byte (scan kept), the same dummy the
+       ND_INPUT defined-key peek already uses, so the app
+       proceeds to MD=0 and kc_loop handles the real key.
+   ED.X (nonzero word -> MD=0) is unaffected in its decision;
+   COMMAND.X does not use this path.
+
+   OFF toggle in the peek: the peek must not answer the
+   OFF toggle itself as $0201 (scan $02 + dummy $01),
+   or em.x enters its sequence-wait state from the peek
+   alone, before any MD=0 return.  So: if
+   the queue head matches a TOGGLE_FEP slot (kb_toggle_check,
+   exact modifier, same test as h_keyinp), do not answer it
+   at all: consume it here with _B_KEYINP and turn OFF,
+   answering 0 ("no key") to this peek.  The consume is
+   direct, not via get_key (get_key would serve a pending
+   byte first, not the queue head), and kc_swallow_no_toggle
+   suppresses the hook during the consume so the OFF
+   decision made at peek time cannot be lost if CTRL is
+   released between the check and the consume; the OFF
+   cleanup below then mirrors h_keyinp's user-toggle OFF
+   exactly (conv/edit/rom clear + restore_fnkey only;
+   kc_toggle_key's extra clear_sysline before restore_fnkey
+   is the pre-existing fnkey double-clear and is not
+   replicated here).  Non-toggle ascii=0 keys keep the
+   dummy $01; modifier consumption above is unchanged.
+   Note this advances OFF even if the app never calls MD=0;
+   that is the point for em.x, and ED.X only sees OFF one
+   poll earlier (its next MD=1 chains to the old handler).
+   A toggle queued behind pending output (out_len != 0) is
+   still answered after the output drains, as before. */
 	tst.w	out_len.l
 	jeq	L_kc_peek_keysns
 	movea.l	out_ptr.l,%a0
@@ -92,11 +138,64 @@ keyctrl_handler:
 	move.b	(%a0),%d0
 	rts
 L_kc_peek_keysns:
-	movem.l	%d1/%a0/%a5,-(%sp)
+	movem.l	%d1-%d2/%a0/%a5,-(%sp)
+	moveq.l	#32,%d2	/* modifier-consume bound */
+L_kc_peek_loop:
 	moveq.l	#1,%d0	/* IOCS _B_KEYSNS */
 	trap	#15
 	tst.w	%d0
+	jeq	L_kc_peek_nd
+	move.w	%d0,%d1
+	lsr.w	#8,%d1		/* scan */
+	cmpi.b	#0x70,%d1	/* SHIFT press */
+	jeq	L_kc_peek_mod
+	cmpi.b	#0x71,%d1	/* CTRL press */
+	jeq	L_kc_peek_mod
+	cmpi.b	#0xf0,%d1	/* SHIFT release */
+	jcs	L_kc_peek_key	/* scan < $F0: ordinary key */
+	cmpi.b	#0xf3,%d1
+	jhi	L_kc_peek_key	/* scan > $F3: ordinary key */
+L_kc_peek_mod:			/* $F0-$F3 releases fall through */
+	tst.w	%d2
+	jeq	L_kc_peek_none	/* bound hit: answer 0, retry next poll */
+	subq.w	#1,%d2
+	moveq.l	#0,%d0	/* IOCS _B_KEYINP: consume modifier event */
+	trap	#15
+	jra	L_kc_peek_loop
+L_kc_peek_key:
+	move.w	%d0,%d1		/* save key word (scan in
+				   d1 no longer needed);
+				   kb_toggle_check preserves d1 */
+	jbsr	kb_toggle_check	/* Z=1: TOGGLE_FEP slot match */
+	jne	L_kc_peek_notoggle
+/* queue head is the OFF toggle.  Consume it here
+   and turn OFF; answer 0 to this peek.  Suppress the hook
+   toggle during the consume (see comment above) and do
+   the h_keyinp OFF cleanup ourselves.  The head key is
+   known present (KEYSNS just returned it), so _B_KEYINP
+   does not block. */
+	move.b	#1,kc_swallow_no_toggle.l
+	moveq.l	#0,%d0		/* IOCS _B_KEYINP: consume toggle */
+	trap	#15
+	clr.b	kc_swallow_no_toggle.l
+	clr.l	conv_active.l
+	clr.l	work_kmode.l
+	clr.w	edit_len.l
+	clr.b	edit_buf.l
+	clr.w	rom_len.l
+	clr.b	rom_buf.l
+	jbsr	restore_fnkey	/* user-toggle OFF, as h_keyinp */
+	moveq.l	#0,%d0		/* peek answer: no key */
+	jra	L_kc_peek_done
+L_kc_peek_notoggle:
+	move.w	%d1,%d0
+	tst.b	%d0		/* ascii */
 	jne	L_kc_peek_done
+	move.b	#1,%d0		/* dummy ascii for ascii=0 key */
+	jra	L_kc_peek_done
+L_kc_peek_none:
+	moveq.l	#0,%d0
+	jra	L_kc_peek_done
 /* IOCSにキーなし: 旧CONバッファ残留バイトの確認 */
 L_kc_peek_nd:
 	suba.l	#26,%sp
@@ -112,7 +211,7 @@ L_kc_peek_clr:
 	move.b	13(%a5),%d0
 	adda.l	#26,%sp
 L_kc_peek_done:
-	movem.l	(%sp)+,%d1/%a0/%a5
+	movem.l	(%sp)+,%d1-%d2/%a0/%a5
 	rts
 L_kc_chain:
 	move.l	old_ff24.l,-(%sp)
@@ -149,6 +248,8 @@ kc_loop:
 	jra	kc_chain_input	/* query failed: delegate (gas26) */
 L_kc_drain:
 	jbsr	drain_old_con
+	tst.w	delq_len.l	/* delq bytes queued */
+	jne	kc_getkey
 	tst.b	pending_flag.l
 	jne	kc_getkey
 	jbsr	empty_pass_wait
@@ -161,6 +262,27 @@ kc_getkey:
 	tst.w	%d0
 	jeq	kc_loop		/* key 0: discard */
 	move.w	%d0,%d6		/* key word */
+/* drain回収した定義展開の続き (scanなし) は再解釈せず
+   アプリへ素通しする。左定義 $1F $28 が旧CONに残り
+   drainでpending回収され、$28 '(' がprocess_input_charで
+   全角「（」になった。先頭バイト素通し時にarm_pend_defが
+   残りバイト数を記録する。scan付き実キーが来たら解除。 */
+	tst.b	pend_def_remain.l
+	jeq	L_kc_pdr_done
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	jne	L_kc_pdr_clear	/* scan付き: 定義列は途切れた */
+	tst.l	conv_active.l
+	jne	L_kc_pdr_clear
+	move.w	edit_len.l,%d1
+	add.w	rom_len.l,%d1
+	jne	L_kc_pdr_clear	/* 入力あり: 通常処理へ */
+	subq.b	#1,pend_def_remain.l
+	move.w	%d6,%d0
+	jra	kc_return	/* 定義の続きをそのままアプリへ */
+L_kc_pdr_clear:
+	clr.b	pend_def_remain.l
+L_kc_pdr_done:
 /* gas32: table-driven dispatch (mofep_keybind.c) */
 	jbsr	kb_match_key	/* d0=func / -1 / -2 */
 	move.w	%d0,%d7
@@ -223,7 +345,32 @@ L_kc_dispatch:
 	jra	kc_loop
 L_kc_nomatch:
 	cmpi.w	#-2,%d7
-	jeq	kc_loop		/* matched, invalid state: discard */
+	jne	L_kc_nomatch_esc
+/* scanなしカーソルascii ($1C-$1F) はkb_matchで
+   LIST_* (候補一覧操作) に一致し、入力状態では無効 (-2)
+   としてここで捨てられていた。そのためgas27の
+   kc_not_cursor (arm_pend_def+素通し) に到達せず、定義
+   展開の続き ($28等) だけが残ってprocess_input_charで
+   再解釈された (左定義 $1F $28)。
+   空入力・非変換中なら定義先頭としてarmして素通しする。
+   scan付き実キー・入力あり・変換中は従来通り読み捨て。 */
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	jne	kc_loop		/* scan付き: 従来通り読み捨て */
+	cmpi.b	#0x1c,%d6
+	jcs	kc_loop
+	cmpi.b	#0x1f,%d6
+	jhi	kc_loop
+	tst.l	conv_active.l
+	jne	kc_loop
+	move.w	edit_len.l,%d1
+	add.w	rom_len.l,%d1
+	jne	kc_loop		/* 入力あり: 読み捨て */
+	move.w	%d6,%d0
+	jbsr	arm_pend_def	/* 定義の続きを素通し対象に */
+	move.w	%d6,%d0
+	jra	kc_return	/* 空: asciiコードのままアプリへ */
+L_kc_nomatch_esc:
 /* gas34: a real ESC key (scan present) that matched no
    definition (CANCEL_CONVERSION1 = NULL etc.) is an
    ordinary key: pass to the app in input state, discard
@@ -283,8 +430,9 @@ kc_not_cursor:
 	jne	kc_loop	/* gas32: list ops via table; else discard */
 	move.w	edit_len.l,%d1
 	add.w	rom_len.l,%d1
-	jeq	kc_return	/* 空: asciiコードのままアプリへ */
-	jra	kc_loop	/* 入力あり: 読み捨て */
+	jne	kc_loop	/* 入力あり: 読み捨て */
+	jbsr	arm_pend_def	/* 定義の続きを素通し対象に */
+	jra	kc_return	/* 空: asciiコードのままアプリへ */
 kc_act17:
 	moveq.l	#17,%d0
 	jra	kc_act
@@ -315,8 +463,9 @@ kc_not_cursor2:
 	jne	kc_loop		/* 変換中は読み捨て */
 	move.w	edit_len.l,%d2
 	add.w	rom_len.l,%d2
-	jeq	kc_return	/* 空: そのままアプリへ */
-	jra	kc_loop
+	jne	kc_loop
+	jbsr	arm_pend_def	/* arm definition tail */
+	jra	kc_return	/* 空: そのままアプリへ */
 L_kc_not_pendctl:
 	tst.l	conv_active.l	/* 変換中の通常文字は無視 */
 	jne	kc_loop
@@ -336,7 +485,8 @@ kc_toggle_key:
 	clr.b	edit_buf.l
 	clr.w	rom_len.l
 	clr.b	rom_buf.l
-	jbsr	clear_sysline
+	/* 2026-12-22 fnkey修正: clear_syslineを先に呼ぶと保存状態が落ちて
+	   restore_fnkeyが黒上書きに化けるため、復元/消去はrestore_fnkeyに一本化 */
 	jbsr	restore_fnkey
 	jra	kc_loop
 kc_act1:
@@ -424,6 +574,13 @@ kc_cancel:	/* CANCEL_CONVERSION (gas34, d6=key) */
 	cmpi.b	#0x1b,%d6
 	jne	kc_loop		/* 入力中CTRL+G等は読み捨て */
 	move.w	%d6,%d0
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	jne	kc_return	/* 実ESCキー (scan付き) は従来通り */
+	move.w	edit_len.l,%d1
+	add.w	rom_len.l,%d1
+	jne	kc_return	/* 入力あり: 従来通り */
+	jbsr	arm_pend_def	/* scanなしESC=定義先頭の可能性 */
 	jra	kc_return	/* 入力中ESCは従来通りアプリへ */
 L_kc_cancel_conv:
 	moveq.l	#7,%d0	/* 変換キャンセル */
@@ -440,6 +597,173 @@ kc_out_byte:
 	subq.w	#1,out_len.l
 	jra	kc_return
 kc_chain_input:
+/* em.x OFF swallow: the MD=0 call that spanned ON->OFF
+   returns the toggle key itself ($0200 = CTRL+1) from the old handler,
+   because the toggle key word stays in the IOCS queue while
+   kc_loop runs.  em.x takes $0200 as a sequence prefix and
+   swallows the next 4 plain keys ("undefined key" on the
+   4th).  ASK68k logic never returns the toggle to the app.
+   Fix: only when kmode is OFF here (this MD=0 call crossed
+   ON->OFF; kc_input is entered with kmode ON, and the
+   empty-input delegate paths reach here with kmode ON and
+   keep the old tail chain), call the old handler as a
+   subroutine and swallow toggle/modifier key words,
+   repeating the blocking read until a real key arrives.
+   Ordinary OFF-state MD=0 never enters kc_input
+   (keyctrl_handler chains directly), so normal input is
+   untouched.  Toggle test: scan+ascii exact match against
+   the TOGGLE_FEP slots (mod ignored: _B_SFTSNS at return
+   time no longer reflects the queued key; plain XF1 $5500
+   is indistinguishable from CTRL+XF1 and would be eaten
+   once if pressed first after OFF).  Modifier press/release
+   ($70/$71/$F0-$F3, ascii=0) is swallowed too, matching
+   kc_special; OPT.1/OPT.2 ($72/$73) is not.
+   If the user toggles ON again while we wait in the old
+   handler, kmode is ON after the swallow and kc_loop
+   takes over instead of another old-handler read.
+
+   Swallowing the toggle alone was not enough: $0200
+   could still be returned even when the swallow test
+   matched.  Mechanism: the old handler reads the queued toggle key through IOCS
+   _B_KEYINP, so h_keyinp sees CTRL+1 while CTRL is still
+   held and toggles kmode back ON; L_kc_off_swallow then
+   sees kmode ON and re-enters kc_loop, which returns
+   $0200.  (Without suppression this only worked in cycles where
+   CTRL was already released, so the hook toggle test
+   failed.)
+   Fix: arm kc_swallow_no_toggle for the swallow reads;
+   h_keyinp then returns keys as-is without toggling.
+   The flag is disarmed as soon as one toggle-slot key
+   has been swallowed (modifier swallows keep it armed,
+   in case a release event precedes the stale toggle),
+   and on every exit from the loop, so a genuine re-ON
+   press after the stale toggle is handled normally.
+   Only if the stale toggle was already drained elsewhere
+   and the user's first key after OFF is a fresh toggle
+   press is that press swallowed once; press again.
+
+   The old handler can also consume the toggle
+   (KNJCTRL #1 OFF included) and return $0000, and the
+   swallow loop's toggle-slot test (scan 0
+   matches no slot) classified $0000 as a real key and
+   returned 0 to em.x.  A $0000 MD=0 return is not a key:
+   swallow it and read again, keeping the hook suppression
+   armed (like a modifier swallow) in case the stale
+   toggle is still queued behind it.  No spin risk beyond
+   the existing toggle/modifier swallows: each iteration
+   is one old-handler MD=0 call, which is the blocking
+   input read (the tail chain below relies on that), and
+   a $0000 return means that call consumed an event
+   (toggle / KNJCTRL transition / modifier) instead of
+   waiting; the next call blocks until a real key, a
+   toggle, or another such event.  If kmode turned ON
+   again during that read, L_kc_off_swallow re-enters
+   kc_loop as before.
+
+   With uncommitted input, OFF reaches here from kc_loop (empty input takes
+   the delegate tail chain instead, so this MD=0 call stays
+   open waiting for a real key).  The $0000 swallow above
+   kept kc_swallow_no_toggle armed while waiting, so the
+   user's next CTRL+1 (fresh re-ON press) was read by the
+   old handler with the hook suppressed, matched a toggle
+   slot, and was swallowed once; only after a normal key
+   ended this MD=0 call could FEP be turned ON again.
+   The same applies after a modifier swallow.  Fix: after
+   a $0000/modifier swallow, keep the suppression armed
+   only while a toggle-slot key is actually at the IOCS
+   queue head (the stale toggle still to drain, e.g.
+   behind a CTRL press); if the queue is empty or headed
+   by anything else, the stale toggle is already drained
+   (a release event at the head also proves that: the
+   toggle press was queued before its release), so disarm
+   before waiting.  A fresh toggle press while waiting
+   then toggles ON in h_keyinp, returns a toggle-slot
+   word, and L_kc_off_swallow sees kmode ON and re-enters
+   kc_loop.  Caveat: a fresh press already queued at the
+   peek instant is indistinguishable from the stale one
+   and is swallowed once. */
+	tst.l	work_kmode.l
+	jne	L_kc_chain_tail	/* ON: empty-pass delegate, as before */
+	move.b	#1,kc_swallow_no_toggle.l
+L_kc_off_read:
+	move.l	%a6,-(%sp)	/* old handler may clobber a6 */
+	movea.l	old_ff24.l,%a0
+	jsr	(%a0)		/* a6 = MD=0 args, d0 = key word */
+	movea.l	(%sp)+,%a6
+	tst.w	%d0
+	jeq	L_kc_off_swallow_chk /* $0000 is not a key;
+				   swallow and read again
+				   (suppression re-checked below) */
+	move.w	%d0,%d1
+	lsr.w	#8,%d1		/* scan */
+	tst.b	%d0
+	jne	L_kc_off_ascii
+	cmpi.b	#0x70,%d1	/* SHIFT press */
+	jeq	L_kc_off_swallow_chk
+	cmpi.b	#0x71,%d1	/* CTRL press */
+	jeq	L_kc_off_swallow_chk
+	cmpi.b	#0xf0,%d1
+	jcs	L_kc_off_toggle	/* scan < $F0: check toggle slots */
+	cmpi.b	#0xf3,%d1
+	jhi	L_kc_off_toggle	/* scan > $F3: check toggle slots */
+	jra	L_kc_off_swallow_chk /* $F0-$F3 modifier release */
+L_kc_off_ascii:
+	/* ascii key: swallow only an exact toggle-slot match
+	   (e.g. CTRL+BACKSLASH $0E1C); plain keys pass. */
+L_kc_off_toggle:
+	lea.l	kb_slots.l,%a0	/* func 0 = TOGGLE_FEP, 3 slots */
+	moveq.l	#2,%d2
+L_kc_off_tloop:
+	tst.b	1(%a0)		/* kind */
+	jeq	L_kc_off_tnext
+	cmp.b	2(%a0),%d1	/* scan */
+	jne	L_kc_off_tnext
+	cmp.b	3(%a0),%d0	/* ascii */
+	jeq	L_kc_off_swallow_tgl
+L_kc_off_tnext:
+	addq.l	#4,%a0
+	dbra	%d2,L_kc_off_tloop.l
+	clr.b	kc_swallow_no_toggle.l
+	jra	kc_return	/* real key: return d0 as-is */
+L_kc_off_swallow_tgl:
+	clr.b	kc_swallow_no_toggle.l	/* stale toggle eaten: re-arm hook */
+	jra	L_kc_off_swallow
+/* $0000/modifier swallowed.  Keep hook suppression
+   armed only if a toggle-slot key is at the queue head
+   (stale toggle still to drain); otherwise disarm so a
+   fresh re-ON press while waiting toggles ON normally. */
+L_kc_off_swallow_chk:
+	tst.l	work_kmode.l
+	jne	L_kc_off_swallow	/* ON again: handled there */
+	move.l	%a6,-(%sp)
+	moveq.l	#1,%d0		/* IOCS _B_KEYSNS: queue head */
+	trap	#15
+	movea.l	(%sp)+,%a6
+	tst.w	%d0
+	jeq	L_kc_off_disarm	/* queue empty: stale drained */
+	move.w	%d0,%d1
+	lsr.w	#8,%d1		/* scan */
+	lea.l	kb_slots.l,%a0	/* func 0 = TOGGLE_FEP, 3 slots */
+	moveq.l	#2,%d2
+L_kc_off_qloop:
+	tst.b	1(%a0)		/* kind */
+	jeq	L_kc_off_qnext
+	cmp.b	2(%a0),%d1	/* scan */
+	jne	L_kc_off_qnext
+	cmp.b	3(%a0),%d0	/* ascii */
+	jeq	L_kc_off_read	/* stale toggle queued: stay armed */
+L_kc_off_qnext:
+	addq.l	#4,%a0
+	dbra	%d2,L_kc_off_qloop.l
+L_kc_off_disarm:
+	clr.b	kc_swallow_no_toggle.l
+	jra	L_kc_off_read	/* wait; fresh toggle re-ONs via hook */
+L_kc_off_swallow:
+	tst.l	work_kmode.l
+	jeq	L_kc_off_read	/* wait for the next real key */
+	clr.b	kc_swallow_no_toggle.l
+	jra	kc_loop		/* toggled ON again while waiting */
+L_kc_chain_tail:
 	movem.l	(%sp)+,%d1-%d7/%a0-%a5
 	move.l	old_ff24.l,-(%sp)
 	rts
@@ -462,12 +786,17 @@ kc_bs:	/* BS/DEL: 入力があればFEP内削除、空ならアプリへ透過 (
 /* gas31: 空入力。scan DELは定義をキュー (生scan返却は
    ED.Xに無視される)、BS/DEL asciiはそのまま返す */
 	cmpi.b	#0x37,%d1
-	jne	kc_return
+	jne	L_kc_bs_ascii
 	move.w	#24,pass_fno.l
 	move.l	%d0,-(%sp)
 	jbsr	queue_pass_def
 	move.l	(%sp)+,%d0
 	jeq	kc_loop
+	jra	kc_return
+L_kc_bs_ascii:	/* scanなしBS/DEL ascii素通し */
+	tst.b	%d1
+	jne	kc_return	/* scan付きBS等は従来通り */
+	jbsr	arm_pend_def	/* DEL定義先頭なら続きも素通し */
 	jra	kc_return
 L_kc_bs_del:
 	jbsr	bs_delete_last
@@ -719,7 +1048,41 @@ L_in_off:
 	jbsr	get_key		/* hook toggles ON, ascii zeroed */
 	jra	fep_input_loop
 L_in_delegate:
+	/* 委譲入口のkmodeを記録。未確定OFF後の委譲INPUTは
+	   ブロッキング読みで開いたままONを跨ぎ、次ONの最初の
+	   キーをアプリへ返してしまう。
+	   入口OFF→返却時ONなら返却バイトをアプリへ返さず
+	   delqへ取り込み、FEPループで処理する。入口ONの委譲
+	   (空入力カーソル/DEL透過のquery失敗時) は従来通り。 */
+	move.l	work_kmode.l,del_entry_kmode.l
 	jbsr	call_orig_con
+	tst.l	del_entry_kmode.l
+	jne	L_del_return	/* 入口ON: 透過返却を壊さない */
+	tst.l	work_kmode.l
+	jeq	L_del_return	/* OFFのまま: 従来通り */
+	movea.l	req_ptr.l,%a5	/* 旧CONがa5を壊す可能性に備える */
+	move.l	18(%a5),%d0	/* 返却バイト数 */
+	jle	fep_input_loop	/* 0バイト (トグル消費等): FEPへ */
+	movea.l	14(%a5),%a0	/* 返却バッファ */
+	lea.l	delq_buf.l,%a1
+	move.w	delq_len.l,%d1
+	adda.w	%d1,%a1		/* 追記位置 (残留分は先行バイト) */
+	clr.l	%d2
+	move.w	#256,%d2
+	sub.w	%d1,%d2		/* 空き */
+	jle	fep_input_loop	/* 満杯: 取り込めない (通常起きない) */
+	cmp.l	%d2,%d0
+	jls	L_del_count_ok
+	move.l	%d2,%d0		/* 256Bで打ち切り */
+L_del_count_ok:
+	add.w	%d0,delq_len.l
+	subq.l	#1,%d0
+L_del_copy:
+	move.b	(%a0)+,(%a1)+	/* ascii=0バイトも含む。get_keyが
+				   0を返しループ側で捨てる (トグル) */
+	dbra	%d0,L_del_copy.l
+	jra	fep_input_loop	/* 同じINPUT呼び出しでFEP処理へ */
+L_del_return:
 	movem.l	(%sp)+,%d1-%d7/%a0-%a6
 	rts
 
@@ -916,6 +1279,46 @@ L_epw_no:
    preserve a5).  Returns Z=1 on success (out_len>0),
    Z=0 on failure with the key still unconsumed, so the
    caller can fall back to delegating it (gas26). */
+/* scanなし定義先頭バイト (d0.b) を空入力で素通しする際、
+   定義の残りバイト数を pend_def_remain に記録する。DEL/カーソル
+   定義 (FNO 24-28) のうち先頭バイトが一致するものの最大長-1。
+   一致が無く先頭が ESC/カーソルascii ($1B-$1F) なら既定1
+   (2バイト定義想定。左定義 $1F $28 がこれ)。
+   それ以外 (BS $08等) は記録しない (0)。
+   d0-d7/a0-a6 保存 (query_pass_defがpass_fno/fnckey_bufを
+   書き換えるが、素通し返却直前で展開処理中ではない)。 */
+arm_pend_def:
+	movem.l	%d0-%d7/%a0-%a6,-(%sp)
+	move.b	%d0,%d7		/* head byte */
+	clr.b	pend_def_remain.l
+	move.w	#24,%d6		/* FNO 24-28 */
+L_apd_loop:
+	move.w	%d6,pass_fno.l
+	jbsr	query_pass_def
+	tst.b	pass_ok.l
+	jeq	L_apd_next
+	cmp.b	fnckey_buf.l,%d7
+	jne	L_apd_next
+	move.w	pass_def_len.l,%d0
+	subq.w	#1,%d0
+	cmp.b	pend_def_remain.l,%d0
+	jls	L_apd_next
+	move.b	%d0,pend_def_remain.l
+L_apd_next:
+	addq.w	#1,%d6
+	cmpi.w	#28,%d6
+	jls	L_apd_loop
+	tst.b	pend_def_remain.l
+	jne	L_apd_done
+	cmpi.b	#0x1b,%d7
+	jcs	L_apd_done
+	cmpi.b	#0x1f,%d7
+	jhi	L_apd_done
+	move.b	#1,pend_def_remain.l
+L_apd_done:
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
+	rts
+
 /* gas31: query the definition for pass_fno via the old
    _FNCKEY handler.  On success pass_ok=1, d0.b = first
    definition byte, pass_def_len = length (1-5), and
@@ -1149,6 +1552,27 @@ L_kic_yes:
 	rts
 
 get_key:
+	/* delq (委譲返却から取り込んだ先行バイト) を
+	   pendingより先に返す。drain回収のpendingはdelqより
+	   後のバイトのため、この順序で入力順が保たれる。 */
+	move.w	delq_idx.l,%d0
+	cmp.w	delq_len.l,%d0
+	jcc	L_gk_pending
+	move.l	%a0,-(%sp)
+	lea.l	delq_buf.l,%a0
+	adda.w	%d0,%a0
+	addq.w	#1,%d0
+	cmp.w	delq_len.l,%d0
+	jcs	L_gk_delq_keep
+	clr.w	delq_len.l
+	clr.w	%d0
+L_gk_delq_keep:
+	move.w	%d0,delq_idx.l
+	moveq.l	#0,%d0
+	move.b	(%a0),%d0
+	movea.l	(%sp)+,%a0
+	rts
+L_gk_pending:
 	tst.b	pending_flag.l
 	jeq	L_gk_keyinp
 	clr.b	pending_flag.l
@@ -1165,6 +1589,10 @@ h_keyinp:
 	movea.l	old_keyinp.l,%a0
 	jsr	(%a0)
 	move.l	%d0,%d2		/* key word */
+	tst.b	kc_swallow_no_toggle.l	/* swallow read in
+					   kc_chain_input; do not let the
+					   stale toggle key re-toggle kmode */
+	jne	L_hk_done	/* return key as-is */
 	jbsr	kb_toggle_check	/* gas32: table-driven toggle */
 	jne	L_hk_done	/* not toggle: return key as-is */
 	tst.l	work_kmode.l
@@ -1280,6 +1708,8 @@ L_frte_done:
 
 fep_input_loop:
 	bsr.w	draw_sysline
+	tst.w	delq_len.l	/* 取り込み済みバイトを先に処理 */
+	jne	L_fep_getkey
 	tst.b	pending_flag.l
 	jne	L_fep_getkey
 	jbsr	drain_old_con	/* gas30: ND_INPUTが旧CONへ吸い込んだ
@@ -1300,6 +1730,25 @@ L_fep_getkey:
 	tst.w	%d0
 	jeq	fep_input_loop	/* key 0: discard */
 	move.w	%d0,%d6		/* key word */
+/* 定義展開の続き素通し (kc_getkeyと対) */
+	tst.b	pend_def_remain.l
+	jeq	L_fep_pdr_done
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	jne	L_fep_pdr_clear
+	tst.l	conv_active.l
+	jne	L_fep_pdr_clear
+	move.w	edit_len.l,%d1
+	add.w	rom_len.l,%d1
+	jne	L_fep_pdr_clear
+	subq.b	#1,pend_def_remain.l
+	move.w	%d6,%d0
+	jbsr	return_input_byte
+	clr.w	%d0
+	jmp	intr_exit.l
+L_fep_pdr_clear:
+	clr.b	pend_def_remain.l
+L_fep_pdr_done:
 /* gas32: table-driven dispatch (mofep_keybind.c) */
 	jbsr	kb_match_key	/* d0=func / -1 / -2 */
 	move.w	%d0,%d7
@@ -1361,7 +1810,29 @@ L_fep_dispatch:
 	jra	fep_input_loop
 L_fep_nomatch:
 	cmpi.w	#-2,%d7
-	jeq	fep_input_loop	/* matched, invalid state: discard */
+	jne	L_fep_nomatch_esc
+/* scanなしカーソルascii ($1C-$1F) の-2読み捨てで
+   定義の続きだけが再解釈される問題 (KEYCTRL経路
+   L_kc_nomatchと対)。空入力・非変換中ならarmして素通し。 */
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	jne	fep_input_loop	/* scan付き: 従来通り読み捨て */
+	cmpi.b	#0x1c,%d6
+	jcs	fep_input_loop
+	cmpi.b	#0x1f,%d6
+	jhi	fep_input_loop
+	tst.l	conv_active.l
+	jne	fep_input_loop
+	move.w	edit_len.l,%d1
+	add.w	rom_len.l,%d1
+	jne	fep_input_loop	/* 入力あり: 読み捨て */
+	move.w	%d6,%d0
+	jbsr	arm_pend_def	/* arm definition tail */
+	move.w	%d6,%d0
+	jbsr	return_input_byte	/* 空: $1C-$1Fをアプリへ */
+	clr.w	%d0
+	jmp	intr_exit.l
+L_fep_nomatch_esc:
 /* gas34: unmatched real ESC key = ordinary key (see
    L_kc_nomatch).  Scan-less ESC falls through. */
 	cmpi.b	#0x1b,%d6
@@ -1417,6 +1888,7 @@ L_fep_not_cursor:
 	move.w	edit_len.l,%d1
 	add.w	rom_len.l,%d1
 	jne	fep_input_loop	/* 入力あり: 読み捨て */
+	jbsr	arm_pend_def	/* arm definition tail */
 	jbsr	return_input_byte	/* 空: $1C-$1Fをアプリへ */
 	clr.w	%d0
 	jmp	intr_exit.l
@@ -1449,6 +1921,7 @@ L_fep_not_cursor2:
 	move.w	edit_len.l,%d2
 	add.w	rom_len.l,%d2
 	jne	fep_input_loop
+	jbsr	arm_pend_def	/* arm definition tail */
 	jbsr	return_input_byte	/* 空: そのままアプリへ */
 	clr.w	%d0
 	jmp	intr_exit.l
@@ -1475,6 +1948,11 @@ L_fep_esc:
 	move.w	edit_len.l,%d2
 	add.w	rom_len.l,%d2
 	jne	L_fep_esc_input
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	jne	L_fep_esc_ret	/* 実ESCキー */
+	jbsr	arm_pend_def	/* scanなしESC */
+L_fep_esc_ret:
 	jbsr	return_input_byte	/* d0.b = ESC */
 	clr.w	%d0
 	jmp	intr_exit.l
@@ -1577,10 +2055,8 @@ L_fep_off:
 	clr.b	edit_buf.l
 	clr.w	rom_len.l
 	clr.b	rom_buf.l
-	bsr.w	clear_sysline
-	jbsr	restore_fnkey	/* gas32: manual pending toggle;
-				   hook path already restored (flag
-				   cleared, second call is harmless) */
+	/* 2026-12-22 fnkey修正: restore_fnkey一本化。状態2(復元/消去済み)では何もしない */
+	jbsr	restore_fnkey
 	jra	L_in_chk_fep
 
 process_input_char:
@@ -1814,6 +2290,10 @@ L_bs_pass_ascii:
 	jne	L_bs_pass2
 	moveq.l	#0x7f,%d0	/* scanのみDEL (ascii=$00) の場合の代替 */
 L_bs_pass2:
+	tst.b	%d1
+	jne	L_bs_pass3	/* scan付きは従来通り */
+	jbsr	arm_pend_def	/* DEL定義先頭なら続きも素通し */
+L_bs_pass3:
 	jbsr	return_input_byte	/* d0.b = BS($08)/DEL($7F) */
 	clr.w	%d0
 	jmp	intr_exit.l
@@ -2032,15 +2512,15 @@ L_draw_put:
    後続ドライバ組み込み前) でDOS _CONCTRLを再入 (gas2) しても、旧ハンドラを
    直接呼んでも (gas3) バスエラーになった。gas3a/3b正常・gas3c異常の切り分けで
    ファンクションキー復元処理が原因と確定 (2026-12-19)。
-   KNJCTRL経路・入力ループ経路のclear_syslineはCONCTRLを呼ばず、
-   保存済みの場合のみIOCS黒上書きにフォールバックする。未保存なら何もしない
-   (起動時KNJCTRL OFFでは自前で描画していないので消す必要がない)。 */
+   KNJCTRL経路のclear_syslineはCONCTRLを呼ばず、IOCS黒上書きにフォールバックする。
+   2026-12-22 fnkey修正: fnkey_stateで「未保存」と「復元/消去済み」を区別する。 */
 clear_sysline:
-	tst.b	fnkey_saved.l
-	jeq	L_clr_done	/* 未保存=復元も消去も不要 (起動時KNJCTRL OFF等) */
-	clr.b	fnkey_saved.l
-clear_sysline_force:	/* 無条件に黒上書き (ユーザーOFFで未保存の場合) */
-	clr.b	fnkey_saved.l
+	cmpi.b	#1,fnkey_state.l
+	jeq	clear_sysline_force	/* 保存済み: KNJCTRL文脈では黒上書き */
+	cmpi.b	#3,fnkey_state.l
+	jne	L_clr_done	/* 0=未描画/2=処理済み: 消す必要がない */
+clear_sysline_force:	/* 黒上書き (ユーザーOFFで未保存の場合等) */
+	move.b	#2,fnkey_state.l	/* 処理済み: 二重呼び出しで再上書きしない */
 	movem.l	%d0-%d4/%a1,-(%sp)
 	lea.l	sys_disp_buf.l,%a1
 	moveq.l	#96-1,%d0
@@ -2059,13 +2539,16 @@ L_clr_fill:
 L_clr_done:
 	rts
 
-/* ユーザー操作OFF時 (h_keyinp経路のみ): 保存モードへ _CONCTRL MD=14 で復元 */
+/* ユーザー操作OFF時: 保存モードへ _CONCTRL MD=14 で復元。
+   フック/入力ループどちらから呼ばれても状態2なら何もしない */
 restore_fnkey:
-	tst.b	fnkey_saved.l
-	jeq	clear_sysline_force	/* KNJCTRLでON等、未保存なら黒上書き */
+	cmpi.b	#2,fnkey_state.l
+	jeq	L_rfk_done	/* 復元/消去済み: 黒上書きしない */
+	cmpi.b	#1,fnkey_state.l
+	jne	clear_sysline_force	/* 未保存 (0/3、KNJCTRLでON等) は黒上書き */
 	tst.b	init_done.l
 	jeq	clear_sysline_force
-	clr.b	fnkey_saved.l
+	move.b	#2,fnkey_state.l	/* 処理済み */
 	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	move.w	fnkey_mode.l,%d0
 	move.w	%d0,-(%sp)	/* MOD */
@@ -2099,26 +2582,34 @@ L_coc23_bad:
 
 /* ユーザー操作ON時 (h_keyinp経路のみ): 現在の表示モードを保存 (MD=14, MOD=-1) */
 save_fnkey_mode:
-	tst.b	fnkey_saved.l
-	jne	L_sfm_done
+	cmpi.b	#1,fnkey_state.l
+	jeq	L_sfm_done	/* 保存済み */
 	tst.b	init_done.l
-	jeq	L_sfm_done	/* 組み込み完了前は呼ばない */
+	jne	L_sfm_query
+	move.b	#3,fnkey_state.l	/* 組み込み完了前は呼ばない。未保存描画済み */
+	rts
+L_sfm_query:
 	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	move.w	#-1,-(%sp)	/* MOD=-1: 現在のモードを調べる */
 	move.w	#14,-(%sp)
 	bsr.w	call_old_conctrl
 	addq.l	#4,%sp
 	cmpi.l	#3,%d0
-	jhi	L_sfm_skip	/* 異常値なら保存しない(OFF時は黒上書き) */
+	jhi	L_sfm_bad	/* 異常値なら保存しない(OFF時は黒上書き) */
 	move.w	%d0,fnkey_mode.l
-	move.b	#1,fnkey_saved.l
+	move.b	#1,fnkey_state.l
+	jra	L_sfm_skip
+L_sfm_bad:
+	move.b	#3,fnkey_state.l	/* 未保存描画済み */
 L_sfm_skip:
 	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 L_sfm_done:
 	rts
 
 fnkey_mode:	.word	0
-fnkey_saved:	.byte	0
+/* fnkey_state: 0=未保存・未描画 1=保存済み 2=復元/消去済み
+   3=未保存のまま描画済み (KNJCTRLでON等、OFF時は黒上書き) */
+fnkey_state:	.byte	0
 init_done:	.byte	0	/* cmd_init完了後に1 */
 	.balign	2
 
@@ -2181,7 +2672,11 @@ L_kp_setmode:
 	jhi	L_kp_badmode
 	move.l	%d7,knj_mode.l
 	move.l	#1,work_kmode.l
-	/* KNJCTRL経路ではCONCTRLを呼ばない (DOSハンドラ文脈・起動時呼び出し対策) */
+	/* KNJCTRL経路ではCONCTRLを呼ばない。保存済みでなければ状態3とし黒上書き対象に */
+	cmpi.b	#1,fnkey_state.l
+	jeq	L_kp_on_draw
+	move.b	#3,fnkey_state.l
+L_kp_on_draw:
 	bsr.w	draw_sysline
 	jra	L_kp_zero
 L_kp_off:
@@ -3073,6 +3568,14 @@ edit_len:	.word	0
 out_len:	.word	0
 pending_byte:	.byte	0
 pending_flag:	.byte	0
+del_entry_kmode:	.long	0	/* 委譲INPUT入口のkmode */
+delq_len:	.word	0	/* 委譲返却取り込みキュー */
+delq_idx:	.word	0
+delq_buf:	.space	256
+pend_def_remain:	.byte	0	/* drain回収した定義展開の残りバイト数 */
+	.balign	2
+kc_swallow_no_toggle:	.byte	0	/* hook toggle suppress
+					   during kc_chain_input swallow */
 	.balign	2
 rom_buf:	.space	8
 edit_buf:	.space	256
@@ -3296,7 +3799,7 @@ L_psm_print:
 	trap	#15
 L_psm_ret:
 	rts
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP for X68000 version 0.1\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP for X68000 version 0.1.1\r\n"
 	.byte	0
 str_opt_d:	.ascii	" /D="
 	.byte	0

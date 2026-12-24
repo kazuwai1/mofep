@@ -26,7 +26,7 @@
 /* Release version (0.1 start, decided 2026-12-22).  The GAS
  * startup banner in mofep.S spells the same version out in its
  * string (it cannot include this header); keep the two in sync. */
-#define MOFEP_VERSION "0.1"
+#define MOFEP_VERSION "0.1.1"
 
 /* ---- key-definition function ids (mofep_keybind.c) ---- */
 #define KB_NFUNC 19
