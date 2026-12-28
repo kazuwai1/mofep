@@ -12,9 +12,9 @@
  *   gcc -Wall -Wextra -o test_keybind test_keybind.c
  *   ./test_keybind
  * The two sample definition files are then read from
- * ../mofep_default.env and ../mofep_xfless.env.  Explicit
+ * ../default.env and ../xfless.env.  Explicit
  * paths may be given instead (e.g. from the myfep/ dir):
- *   ./tests/test_keybind mofep_default.env mofep_xfless.env
+ *   ./tests/test_keybind default.env xfless.env
  * Exit status is 0 iff every check passes.
  *
  * kb_slots is a mutable global that the parser rewrites in
@@ -738,7 +738,7 @@ static int load_env(const char *path, int want_applied,
 
 static void test_default_env(const char *path)
 {
-	if (!load_env(path, 22, 0, "mofep_default.env"))
+	if (!load_env(path, 22, 0, "default.env"))
 		return;
 
 	/* The file reproduces the built-in defaults exactly. */
@@ -766,7 +766,7 @@ static void test_default_env(const char *path)
 
 static void test_xfless_env(const char *path)
 {
-	if (!load_env(path, 24, 0, "mofep_xfless.env"))
+	if (!load_env(path, 24, 0, "xfless.env"))
 		return;
 
 	/* ON/OFF is Ctrl+BACKSLASH; no XF key is needed or live. */
@@ -857,8 +857,8 @@ static void test_xfless_env(const char *path)
 
 int main(int argc, char **argv)
 {
-	const char *default_env = "../mofep_default.env";
-	const char *xfless_env = "../mofep_xfless.env";
+	const char *default_env = "../default.env";
+	const char *xfless_env = "../xfless.env";
 
 	if (argc >= 3) {
 		default_env = argv[1];

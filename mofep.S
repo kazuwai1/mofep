@@ -798,18 +798,8 @@ L_kc_off_ascii:
 	/* ascii key: swallow only an exact toggle-slot match
 	   (e.g. CTRL+BACKSLASH $0E1C); plain keys pass. */
 L_kc_off_toggle:
-	lea.l	kb_slots.l,%a0	/* func 0 = TOGGLE_FEP, 3 slots */
-	moveq.l	#2,%d2
-L_kc_off_tloop:
-	tst.b	1(%a0)		/* kind */
-	jeq	L_kc_off_tnext
-	cmp.b	2(%a0),%d1	/* scan */
-	jne	L_kc_off_tnext
-	cmp.b	3(%a0),%d0	/* ascii */
+	jbsr	kb_off_toggle_match
 	jeq	L_kc_off_swallow_tgl
-L_kc_off_tnext:
-	addq.l	#4,%a0
-	dbra	%d2,L_kc_off_tloop.l
 	clr.b	kc_swallow_no_toggle.l
 	move.l	%d0,-(%sp)
 	jbsr	set_pass_fno_cursor
@@ -859,18 +849,8 @@ L_kc_off_swallow_chk:
 	jeq	L_kc_off_disarm	/* queue empty: stale drained */
 	move.w	%d0,%d1
 	lsr.w	#8,%d1		/* scan */
-	lea.l	kb_slots.l,%a0	/* func 0 = TOGGLE_FEP, 3 slots */
-	moveq.l	#2,%d2
-L_kc_off_qloop:
-	tst.b	1(%a0)		/* kind */
-	jeq	L_kc_off_qnext
-	cmp.b	2(%a0),%d1	/* scan */
-	jne	L_kc_off_qnext
-	cmp.b	3(%a0),%d0	/* ascii */
+	jbsr	kb_off_toggle_match
 	jeq	L_kc_off_read	/* stale toggle queued: stay armed */
-L_kc_off_qnext:
-	addq.l	#4,%a0
-	dbra	%d2,L_kc_off_qloop.l
 L_kc_off_disarm:
 	clr.b	kc_swallow_no_toggle.l
 	jra	L_kc_off_read	/* wait; fresh toggle re-ONs via hook */
@@ -879,6 +859,66 @@ L_kc_off_swallow:
 	jeq	L_kc_off_read	/* wait for the next real key */
 	clr.b	kc_swallow_no_toggle.l
 	jra	kc_loop		/* toggled ON again while waiting */
+/* kb_off_toggle_match: d0=key word, d1=scan -> Z=1 if the
+   key is a TOGGLE_FEP slot to swallow on the OFF path.
+   Preserves d0-d2/a0-a6.
+   The slot ascii is the plain-key byte (BACKSLASH $5C), so
+   a mod-blind scan+ascii match ate plain backslash in
+   ED.X/em.x OFF when TOGGLE_FEP=CTRL+BACKSLASH (dev54).
+   Match requires the exact current modifier, or, while
+   kc_swallow_no_toggle is armed after an OFF transition,
+   the wire ascii of the modified key (CTRL+BACKSLASH
+   arrives as $0E1C, plain backslash as $0E5C), so a stale
+   toggle queued before CTRL release is still eaten. */
+kb_off_toggle_match:
+	movem.l	%d0-%d5/%a0-%a1/%a5-%a6,-(%sp)	/* a5/a6: request packet,
+					   IOCS trap may clobber */
+	move.w	%d0,%d3		/* key word */
+	move.b	%d1,%d4		/* scan */
+	jbsr	get_sftsns
+	moveq.l	#0,%d5		/* mod: 0 none, 1 CTRL, 2 SHIFT */
+	btst.l	#1,%d0
+	jeq	L_kot_noctrl
+	addq.l	#1,%d5
+L_kot_noctrl:
+	btst.l	#0,%d0
+	jeq	L_kot_noshift
+	addq.l	#2,%d5
+L_kot_noshift:
+	lea.l	kb_slots.l,%a1	/* func 0 = TOGGLE_FEP, 3 slots */
+	moveq.l	#2,%d2
+L_kot_loop:
+	tst.b	1(%a1)		/* kind */
+	jeq	L_kot_next
+	cmp.b	2(%a1),%d4	/* scan */
+	jne	L_kot_next
+	move.b	3(%a1),%d0	/* expected ascii (plain byte) */
+	cmpi.b	#1,(%a1)	/* CTRL slot? */
+	jne	L_kot_ascii
+	cmpi.b	#0x0e,%d4	/* BACKSLASH: wire ascii is $1C */
+	jne	L_kot_ascii
+	cmpi.b	#0x5c,%d0
+	jne	L_kot_ascii
+	moveq.l	#0x1c,%d0
+L_kot_ascii:
+	cmp.b	%d3,%d0		/* wire ascii */
+	jne	L_kot_next
+	cmp.b	(%a1),%d5	/* exact current modifier */
+	jeq	L_kot_yes
+	tst.b	kc_swallow_no_toggle.l
+	jne	L_kot_yes	/* stale toggle after OFF transition */
+L_kot_next:
+	addq.l	#4,%a1
+	dbra	%d2,L_kot_loop.l
+	move.b	#1,kb_off_result.l
+	movem.l	(%sp)+,%d0-%d5/%a0-%a1/%a5-%a6
+	tst.b	kb_off_result.l	/* Z=0: no match; d0=key preserved */
+	rts
+L_kot_yes:
+	clr.b	kb_off_result.l
+	movem.l	(%sp)+,%d0-%d5/%a0-%a1/%a5-%a6
+	tst.b	kb_off_result.l	/* Z=1: swallow; d0=key preserved */
+	rts
 L_kc_chain_tail:
 	movem.l	(%sp)+,%d1-%d7/%a0-%a5
 	move.l	old_ff24.l,-(%sp)
@@ -3860,6 +3900,7 @@ pend_def_remain:	.byte	0	/* drain回収した定義展開の残りバイト数 *
 kc_entry_kmode:	.long	0
 kc_swallow_no_toggle:	.byte	0	/* hook toggle suppress
 					   during kc_chain_input swallow */
+kb_off_result:	.byte	0	/* kb_off_toggle_match result (0=match) */
 	.balign	2
 rom_buf:	.space	8
 edit_buf:	.space	256
@@ -4084,7 +4125,7 @@ L_psm_print:
 	trap	#15
 L_psm_ret:
 	rts
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP for X68000 version 0.2\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP for X68000 version 0.2.1\r\n"
 	.byte	0
 str_opt_d:	.ascii	" /D="
 	.byte	0
@@ -4136,13 +4177,18 @@ print_dic_load:
 	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 	rts
 
-/* C関数c_anthy_init()を専用スタックで呼び、戻り文字列を表示。
-   通常成功時は空文字列 (テスト行は/V時のみ)、失敗時は理由行。 */
+/* C関数c_anthy_init(user_path, learn_path)を専用スタックで呼び、
+   戻り文字列を表示。通常成功時は空文字列 (テスト行は/V時のみ)、
+   失敗時は理由行。/U /Lのパスはここで渡すだけで、ファイルは
+   初回変換時に遅延オープンされる。 */
 print_anthy_init:
 	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	move.l	%sp,save_sp.l
 	lea.l	c_stack_top.l,%sp
+	pea.l	learn_path.l	/* 引数2: /Lパス文字列 */
+	pea.l	user_path.l	/* 引数1: /Uパス文字列 */
 	jsr	c_anthy_init.l	/* d0 = 状態文字列ポインタ */
+	addq.l	#8,%sp
 	move.l	%d0,%a1
 	moveq.l	#0x21,%d0	/* IOCS _B_PRINT */
 	trap	#15

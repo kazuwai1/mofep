@@ -58,10 +58,10 @@ header = read("mofep.h")
 # English form; version in sync with header.
 contains(
     gas,
-    '"\\r\\nJapanese Front-End Processor MoFEP for X68000 version 0.2\\r\\n"',
+    '"\\r\\nJapanese Front-End Processor MoFEP for X68000 version 0.2.1\\r\\n"',
     "banner with leading newline",
 )
-contains(header, '#define MOFEP_VERSION "0.2"', "version")
+contains(header, '#define MOFEP_VERSION "0.2.1"', "version")
 not_contains(gas, "MYFEP_ANTHY", "old debug banner")
 
 # /V parsing sets the shared flag; option paths print only under /V.
@@ -107,7 +107,7 @@ contains(keybind, '" KEYBIND: open error ("', "keybind open error shown")
 
 # libanthy: test conversion/line only under /V; failures shown;
 # no-dictionary skipped line is /V-only (load failure already shown).
-contains(anthy, "const char *c_anthy_init(void)", "anthy init entry")
+contains(anthy, "const char *c_anthy_init(const char *user_path,", "anthy init entry")
 not_contains(anthy, "c_anthy_test", "old anthy test entry")
 contains(anthy, "if (!mofep_verbose) {", "anthy test gated by /V")
 contains(anthy, '" ANTHY test: "', "anthy verbose test line")

@@ -12,9 +12,12 @@
  *     formats libanthy actually uses (%s %d %x %05d %08x %[^..] ...)
  *   - printf/fprintf/vfprintf/puts/putchar/fputc: no-op (debug/log
  *     output discarded; anthy_log goes to stderr and is dropped)
- *   - fopen etc.: always fail (dictionary buffer is adopted directly
- *     by file_dic.c ANTHY_X68K_DRIVER; conf file / record / textdic
- *     are absent by design in no-learn driver build)
+ *   - fopen/fclose/fread/fwrite/fgets/fgetc/fseek/ftell/stat etc.:
+ *     minimal DOS-backed implementation for the user dictionary
+ *     (/U, read-only scan) and learning record (/L base + journal
+ *     append).  Files are opened lazily by libanthy on first
+ *     conversion, never at driver install time.  fprintf/fputc
+ *     write only to shim files; other streams (stderr) are dropped.
  *   - getenv: NULL, time: 0, abort/exit: record + return (never hang
  *     the boot; shim_abort_count is reported in the /V startup line)
  *   - _ctype_ table and _impure_ptr for newlib ctype/stderr macros
@@ -455,16 +458,8 @@ int sprintf(char *buf, const char *fmt, ...)
 	va_end(ap);
 	return r;
 }
-int vfprintf(void *fp, const char *fmt, va_list ap)
-{
-	(void)fp; (void)fmt; (void)ap;
-	return 0;
-}
-int fprintf(void *fp, const char *fmt, ...)
-{
-	(void)fp; (void)fmt;
-	return 0;
-}
+/* fprintf/fputc are defined after the file implementation below;
+ * printf/puts/putchar stay no-op (debug output discarded). */
 int printf(const char *fmt, ...)
 {
 	(void)fmt;
@@ -477,11 +472,6 @@ int puts(const char *s)
 }
 int putchar(int c)
 {
-	return c;
-}
-int fputc(int c, void *fp)
-{
-	(void)fp;
 	return c;
 }
 
@@ -579,30 +569,358 @@ int sscanf(const char *str, const char *fmt, ...)
 	return assigned;
 }
 
-/* ---------- file / misc stubs ---------- */
+/* ---------- file IO (DOS-backed, for /U and /L) ---------- */
+/* Minimal FILE: newlib's feof()/ferror() macros read the short
+ * _flags at offset 12 (__SEOF=0x20, __SERR=0x40) and _file at
+ * offset 14; keep that layout.  At most a few files are open at
+ * once (user dic scan, record base/journal), pool of 6. */
+struct shim_file {
+	char pad[12];
+	short flags;		/* offset 12: newlib _flags */
+	short fd;		/* offset 14: newlib _file (DOS handle) */
+	int used;
+	int append;
+};
+#define SHIM_NFILE 6
+static struct shim_file shim_files[SHIM_NFILE];
+
+static int shim_is_file(void *fp)
+{
+	struct shim_file *f = fp;
+	return f && f >= shim_files && f < shim_files + SHIM_NFILE
+		&& f->used;
+}
+
+static long dos_open(const char *path, int mode)
+{
+	register long ret __asm__ ("d0");
+	__asm__ __volatile__ (
+		"move.w %[mode],%%sp@-\n\t"
+		"move.l %[path],%%sp@-\n\t"
+		".word 0xff3d\n\t"	/* DOS _OPEN */
+		"addq.l #6,%%sp"
+		: "=r" (ret)
+		: [path] "r" (path), [mode] "r" ((short)mode)
+		: "d1", "d2", "a0", "a1", "memory");
+	return ret;
+}
+static long dos_create(const char *path)
+{
+	register long ret __asm__ ("d0");
+	__asm__ __volatile__ (
+		"clr.w %%sp@-\n\t"	/* ATR=0 (archive) */
+		"move.l %[path],%%sp@-\n\t"
+		".word 0xff3c\n\t"	/* DOS _CREATE */
+		"addq.l #6,%%sp"
+		: "=r" (ret)
+		: [path] "r" (path)
+		: "d1", "d2", "a0", "a1", "memory");
+	return ret;
+}
+static long dos_close(int handle)
+{
+	register long ret __asm__ ("d0");
+	__asm__ __volatile__ (
+		"move.w %[handle],%%sp@-\n\t"
+		".word 0xff3e\n\t"	/* DOS _CLOSE */
+		"addq.l #2,%%sp"
+		: "=r" (ret)
+		: [handle] "r" ((short)handle)
+		: "d1", "d2", "a0", "a1", "memory");
+	return ret;
+}
+static long dos_rw(int handle, void *buf, long len, int write_p)
+{
+	register long ret __asm__ ("d0");
+	if (write_p) {
+		__asm__ __volatile__ (
+			"move.l %[len],%%sp@-\n\t"
+			"move.l %[buf],%%sp@-\n\t"
+			"move.w %[handle],%%sp@-\n\t"
+			".word 0xff40\n\t"	/* DOS _WRITE */
+			"lea.l 10(%%sp),%%sp"
+			: "=r" (ret)
+			: [handle] "r" ((short)handle), [buf] "r" (buf),
+			  [len] "r" (len)
+			: "d1", "d2", "a0", "a1", "memory");
+	} else {
+		__asm__ __volatile__ (
+			"move.l %[len],%%sp@-\n\t"
+			"move.l %[buf],%%sp@-\n\t"
+			"move.w %[handle],%%sp@-\n\t"
+			".word 0xff3f\n\t"	/* DOS _READ */
+			"lea.l 10(%%sp),%%sp"
+			: "=r" (ret)
+			: [handle] "r" ((short)handle), [buf] "r" (buf),
+			  [len] "r" (len)
+			: "d1", "d2", "a0", "a1", "memory");
+	}
+	return ret;
+}
+static long dos_seek(int handle, long offset, int mode)
+{
+	register long ret __asm__ ("d0");
+	__asm__ __volatile__ (
+		"move.w %[mode],%%sp@-\n\t"
+		"move.l %[offset],%%sp@-\n\t"
+		"move.w %[handle],%%sp@-\n\t"
+		".word 0xff42\n\t"	/* DOS _SEEK */
+		"lea.l 8(%%sp),%%sp"
+		: "=r" (ret)
+		: [handle] "r" ((short)handle), [offset] "r" (offset),
+		  [mode] "r" ((short)mode)
+		: "d1", "d2", "a0", "a1", "memory");
+	return ret;	/* new position, or negative error */
+}
+static long dos_delete(const char *path)
+{
+	register long ret __asm__ ("d0");
+	__asm__ __volatile__ (
+		"move.l %[path],%%sp@-\n\t"
+		".word 0xff41\n\t"	/* DOS _DELETE */
+		"addq.l #4,%%sp"
+		: "=r" (ret)
+		: [path] "r" (path)
+		: "d1", "d2", "a0", "a1", "memory");
+	return ret;
+}
+static long dos_rename(const char *old_path, const char *new_path)
+{
+	register long ret __asm__ ("d0");
+	__asm__ __volatile__ (
+		"move.l %[new],%%sp@-\n\t"
+		"move.l %[old],%%sp@-\n\t"
+		".word 0xff86\n\t"	/* DOS _RENAME */
+		"addq.l #8,%%sp"
+		: "=r" (ret)
+		: [old] "r" (old_path), [new] "r" (new_path)
+		: "d1", "d2", "a0", "a1", "memory");
+	return ret;
+}
+static long dos_filedate(int handle)
+{
+	register long ret __asm__ ("d0");
+	__asm__ __volatile__ (
+		"clr.l %%sp@-\n\t"	/* DATETIME=0: get */
+		"move.w %[handle],%%sp@-\n\t"
+		".word 0xff87\n\t"	/* DOS _FILEDATE */
+		"addq.l #6,%%sp"
+		: "=r" (ret)
+		: [handle] "r" ((short)handle)
+		: "d1", "d2", "a0", "a1", "memory");
+	return ret;	/* packed date/time (opaque mtime token) */
+}
+
 void *fopen(const char *name, const char *mode)
 {
-	(void)name; (void)mode;
-	return NULL;
+	struct shim_file *f = NULL;
+	long h;
+	int i, append = 0, write_p = 0, plus = 0;
+	if (!name || !name[0] || !mode)
+		return NULL;
+	for (i = 0; mode[i]; i++) {
+		if (mode[i] == 'a') { append = 1; write_p = 1; }
+		if (mode[i] == 'w') write_p = 1;
+		if (mode[i] == '+') plus = 1;
+	}
+	for (i = 0; i < SHIM_NFILE; i++) {
+		if (!shim_files[i].used) { f = &shim_files[i]; break; }
+	}
+	if (!f)
+		return NULL;
+	if (append) {
+		h = dos_open(name, 2);	/* read/write */
+		if (h < 0)
+			h = dos_create(name);
+		if (h >= 0)
+			dos_seek((int)h, 0, 2);	/* to end */
+	} else if (write_p) {
+		h = dos_create(name);	/* truncate/create */
+	} else {
+		h = dos_open(name, plus ? 2 : 0);
+	}
+	if (h < 0)
+		return NULL;
+	f->flags = 0;
+	f->fd = (short)h;
+	f->used = 1;
+	f->append = append;
+	return f;
 }
-int fclose(void *fp) { (void)fp; return 0; }
+int fclose(void *fp)
+{
+	struct shim_file *f = fp;
+	if (!shim_is_file(fp))
+		return 0;
+	dos_close(f->fd);
+	f->used = 0;
+	f->fd = -1;
+	return 0;
+}
 size_t fread(void *p, size_t s, size_t n, void *fp)
-{ (void)p; (void)s; (void)n; (void)fp; return 0; }
+{
+	struct shim_file *f = fp;
+	long want = (long)(s * n), got;
+	if (!shim_is_file(fp) || want <= 0)
+		return 0;
+	got = dos_rw(f->fd, p, want, 0);
+	if (got < 0) {
+		f->flags |= 0x40;	/* __SERR */
+		return 0;
+	}
+	if (got < want)
+		f->flags |= 0x20;	/* __SEOF */
+	return s ? (size_t)(got / (long)s) : 0;
+}
 size_t fwrite(const void *p, size_t s, size_t n, void *fp)
-{ (void)p; (void)s; (void)n; (void)fp; return 0; }
+{
+	struct shim_file *f = fp;
+	long want = (long)(s * n), put;
+	if (!shim_is_file(fp) || want <= 0)
+		return 0;
+	if (f->append)
+		dos_seek(f->fd, 0, 2);
+	put = dos_rw(f->fd, (void *)p, want, 1);
+	if (put < 0) {
+		f->flags |= 0x40;
+		return 0;
+	}
+	return s ? (size_t)(put / (long)s) : 0;
+}
 int fseek(void *fp, long off, int whence)
-{ (void)fp; (void)off; (void)whence; return -1; }
-long ftell(void *fp) { (void)fp; return -1; }
+{
+	struct shim_file *f = fp;
+	if (!shim_is_file(fp))
+		return -1;
+	if (dos_seek(f->fd, off, whence) < 0)
+		return -1;
+	f->flags &= ~0x20;	/* clear __SEOF */
+	return 0;
+}
+long ftell(void *fp)
+{
+	struct shim_file *f = fp;
+	if (!shim_is_file(fp))
+		return -1;
+	return dos_seek(f->fd, 0, 1);
+}
+int fgetc(void *fp)
+{
+	unsigned char c;
+	if (!shim_is_file(fp))
+		return -1;
+	if (fread(&c, 1, 1, fp) != 1)
+		return -1;
+	return c;
+}
 char *fgets(char *buf, int n, void *fp)
-{ (void)buf; (void)n; (void)fp; return NULL; }
-int fgetc(void *fp) { (void)fp; return -1; }
+{
+	int i = 0, c;
+	if (!shim_is_file(fp) || n <= 1)
+		return NULL;
+	while (i < n - 1) {
+		c = fgetc(fp);
+		if (c < 0)
+			break;
+		buf[i++] = (char)c;
+		if (c == '\n')
+			break;
+	}
+	if (i == 0)
+		return NULL;
+	buf[i] = '\0';
+	return buf;
+}
+int fputc(int c, void *fp)
+{
+	unsigned char ch = (unsigned char)c;
+	if (!shim_is_file(fp))
+		return c;	/* stderr etc.: discard */
+	if (fwrite(&ch, 1, 1, fp) != 1)
+		return -1;
+	return c;
+}
+int vfprintf(void *fp, const char *fmt, va_list ap)
+{
+	char buf[1024];
+	int r;
+	if (!shim_is_file(fp))
+		return 0;	/* stderr etc.: discard */
+	r = mini_vsnprintf(buf, sizeof buf, fmt, ap);
+	if (r > 0)
+		fwrite(buf, 1, (size_t)(r < (int)sizeof buf
+					? r : (int)sizeof buf - 1), fp);
+	return r;
+}
+int fprintf(void *fp, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+	va_start(ap, fmt);
+	r = vfprintf(fp, fmt, ap);
+	va_end(ap);
+	return r;
+}
 void *fdopen(int fd, const char *mode) { (void)fd; (void)mode; return NULL; }
-int fileno(void *fp) { (void)fp; return -1; }
-int close(int fd) { (void)fd; return 0; }
-int fstat(int fd, void *st) { (void)fd; (void)st; return -1; }
-int stat(const char *path, void *st) { (void)path; (void)st; return -1; }
-int rename(const char *a, const char *b) { (void)a; (void)b; return -1; }
-int unlink(const char *path) { (void)path; return -1; }
+int fileno(void *fp)
+{
+	struct shim_file *f = fp;
+	return shim_is_file(fp) ? f->fd : -1;
+}
+int close(int fd) { return dos_close(fd) < 0 ? -1 : 0; }
+/* newlib struct stat (m68k): sizeof 72, st_mode at 4 (int),
+ * st_size at 16 (long), st_mtime at 32 (long).  Only those
+ * fields are used by libanthy.  mtime is the packed Human68k
+ * date/time, used only as a change token. */
+static void fill_stat(void *st, long size, long mtime)
+{
+	unsigned char *p = st;
+	int i;
+	for (i = 0; i < 72; i++)
+		p[i] = 0;
+	*(int *)(p + 4) = 0x8000 | 0644;	/* S_IFREG */
+	*(long *)(p + 16) = size;
+	*(long *)(p + 32) = mtime;
+}
+int fstat(int fd, void *st)
+{
+	long pos = dos_seek(fd, 0, 1);
+	long size = dos_seek(fd, 0, 2);
+	if (size < 0)
+		return -1;
+	dos_seek(fd, pos < 0 ? 0 : pos, 0);
+	fill_stat(st, size, dos_filedate(fd));
+	return 0;
+}
+int stat(const char *path, void *st)
+{
+	long h, size, mtime;
+	if (!path || !path[0])
+		return -1;
+	h = dos_open(path, 0);
+	if (h < 0)
+		return -1;
+	size = dos_seek((int)h, 0, 2);
+	mtime = dos_filedate((int)h);
+	dos_close((int)h);
+	if (size < 0)
+		return -1;
+	fill_stat(st, size, mtime);
+	return 0;
+}
+int rename(const char *a, const char *b)
+{
+	if (!a || !b)
+		return -1;
+	dos_delete(b);	/* _RENAME fails if destination exists */
+	return dos_rename(a, b) < 0 ? -1 : 0;
+}
+int unlink(const char *path)
+{
+	if (!path)
+		return -1;
+	return dos_delete(path) < 0 ? -1 : 0;
+}
 int mkstemp(char *tmpl) { (void)tmpl; return -1; }
 char *getenv(const char *name) { (void)name; return NULL; }
 long time(long *t)

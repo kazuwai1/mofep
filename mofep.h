@@ -26,7 +26,7 @@
 /* Release version (0.1 start, decided 2026-12-22).  The GAS
  * startup banner in mofep.S spells the same version out in its
  * string (it cannot include this header); keep the two in sync. */
-#define MOFEP_VERSION "0.2"
+#define MOFEP_VERSION "0.2.1"
 
 /* ---- key-definition function ids (mofep_keybind.c) ---- */
 #define KB_NFUNC 19
@@ -136,7 +136,10 @@ extern int mofep_verbose;	/* /V startup detail; set by mofep.S
 /* ---- C entry points called from mofep.S (dedicated C stack) ---- */
 const char *c_load_dic(const char *path, unsigned char *area,
 		       const void *drv_base);
-const char *c_anthy_init(void);	/* libanthy init; test line only under /V */
+const char *c_anthy_init(const char *user_path,
+			 const char *learn_path);
+			/* libanthy init; /U /L paths (may be empty);
+			 * test line only under /V */
 const char *c_load_keybind(const char *path);
 int c_kb_match(int key, int sftsns, int state);
 int kb_parse_text(const char *buf, int len, int *invalid);

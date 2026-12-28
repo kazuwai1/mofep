@@ -54,7 +54,7 @@ test: test-keybind test-forced test-romaji test-startup test-anthy
 	@echo "== all tests passed =="
 
 test-keybind: $(BUILD)/test_keybind
-	./$(BUILD)/test_keybind ../mofep_default.env ../mofep_xfless.env
+	./$(BUILD)/test_keybind ../default.env ../xfless.env
 
 test-forced: $(BUILD)/test_forced
 	./$(BUILD)/test_forced
@@ -75,7 +75,7 @@ update-expected: $(BUILD)/test_anthy_dump
 	@echo "expected_anthy_dump.txt regenerated; review the diff"
 
 $(BUILD)/test_keybind: test_keybind.c ../mofep_keybind.c ../mofep.h \
-		../mofep_default.env ../mofep_xfless.env
+		../default.env ../xfless.env
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_keybind.c
 

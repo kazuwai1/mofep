@@ -4,7 +4,10 @@
  * Called from cmd_init after c_load_dic().  Sets up the malloc arena
  * right after the dictionary buffer (kept resident together with the
  * dictionary via dic_resident_end) and initializes libanthy
- * (no-learn, driver build: file_dic adopts dic_buf directly).
+ * (driver build: file_dic adopts dic_buf directly).  The /U user
+ * dictionary and /L learning record paths are handed to libanthy
+ * here; the files themselves are opened lazily on first conversion,
+ * never at install time (drive names may change after install).
  * Returns a status line for IOCS _B_PRINT: empty on success
  * normally; under /V one test conversion SJIS "kanji" -> first
  * candidate is run and reported as the ANTHY test line.
@@ -61,7 +64,7 @@ static char *append_long(char *p, long v)
 	return p;
 }
 
-const char *c_anthy_init(void)
+const char *c_anthy_init(const char *user_path, const char *learn_path)
 {
 	char *p = msg_buf;
 	char euc_in[64], euc_out[256], sjis_out[256];
@@ -81,6 +84,12 @@ const char *c_anthy_init(void)
 
 	/* arena right after dictionary; resident end covers both */
 	shim_arena_init((char *)dic_buf + dic_size, ARENA_SIZE);
+
+	/* /U /L paths: remembered by libanthy, opened lazily later.
+ * Must be set after the arena exists (strdup) and before
+ * anthy_init()/create_context (personality setup reads them).
+ * Empty string disables each. */
+	anthy_x68k_set_paths(user_path, learn_path);
 	dic_resident_end = (char *)dic_buf + dic_size + ARENA_SIZE;
 
 	if (anthy_init() != 0) {
