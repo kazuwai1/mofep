@@ -20,7 +20,7 @@ X68000 / Human68k 用の日本語入力フロントエンドプロセッサ（FE
 `CONFIG.SYS` に次のように記述します。
 
 ```
-DEVICE = A:\MOFEP.SYS /D=A:\ANTHY-1.5M.DIC /E=A:\MOFEP_DEFAULT.ENV
+DEVICE = A:\MOFEPA.SYS /D=A:\ANTHY-1.5M.DIC /E=A:\MOFEP_DEFAULT.ENV
 ```
 
 パスは環境に合わせて読み替えてください。組み込み時は空行に続いて
@@ -133,7 +133,7 @@ make test DIC=/path/to/anthy-1.5m.dic   # 辞書の場所を指定
 MoFEP 本体（このプロジェクトのソース）は MIT License です。
 詳細は `LICENSE` を参照してください。
 
-ただし、配布バイナリ（`mofep.sys`）には libanthy が静的リンク
+ただし、配布バイナリ（`mofepa.sys`）には libanthy が静的リンク
 されているため、バイナリ全体の配布には libanthy の LGPLv3
 条件（Combined Works 条件：LGPLv3 全文と GPLv3 全文の同梱、
 改変版 libanthy のソース入手手段の提供、再リンク用

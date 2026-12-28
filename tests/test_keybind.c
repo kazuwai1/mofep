@@ -766,7 +766,7 @@ static void test_default_env(const char *path)
 
 static void test_xfless_env(const char *path)
 {
-	if (!load_env(path, 23, 0, "mofep_xfless.env"))
+	if (!load_env(path, 24, 0, "mofep_xfless.env"))
 		return;
 
 	/* ON/OFF is Ctrl+BACKSLASH; no XF key is needed or live. */

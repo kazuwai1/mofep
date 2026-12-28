@@ -73,10 +73,9 @@ keyctrl_handler:
 	move.w	(%a6),%d0
 	cmpi.w	#1,%d0
 	jhi	L_kc_chain
-	tst.l	work_kmode.l
-	jeq	L_kc_chain
 	tst.w	%d0
 	jeq	kc_input
+L_kc_md3_peek:	/* 0.2: MD=0 self-handled even OFF */
 /* MD=1 先読み (gas18): 旧ハンドラへチェインしない。
    チェインするとXFキー等のascii=0キーが旧CONバッファに
    取り込まれ、drainでも回収できず消えてしまう (ED.Xで
@@ -131,6 +130,15 @@ keyctrl_handler:
    poll earlier (its next MD=1 chains to the old handler).
    A toggle queued behind pending output (out_len != 0) is
    still answered after the output drains, as before. */
+	jbsr	retq_peek
+	jeq	L_kc_peek_out
+	tst.b	%d0
+	jne	L_kc_peek_retq_done
+	move.b	#1,%d0	/* dummy ascii */
+L_kc_peek_retq_done:
+	andi.w	#0x00ff,%d0
+	rts
+L_kc_peek_out:
 	tst.w	out_len.l
 	jeq	L_kc_peek_keysns
 	movea.l	out_ptr.l,%a0
@@ -151,6 +159,8 @@ L_kc_peek_loop:
 	jeq	L_kc_peek_mod
 	cmpi.b	#0x71,%d1	/* CTRL press */
 	jeq	L_kc_peek_mod
+	cmpi.b	#0x80,%d1
+	jcc	L_kc_peek_mod	/* release event: consume, peek next */
 	cmpi.b	#0xf0,%d1	/* SHIFT release */
 	jcs	L_kc_peek_key	/* scan < $F0: ordinary key */
 	cmpi.b	#0xf3,%d1
@@ -163,6 +173,28 @@ L_kc_peek_mod:			/* $F0-$F3 releases fall through */
 	trap	#15
 	jra	L_kc_peek_loop
 L_kc_peek_key:
+	cmpi.b	#0x37,%d1
+	jeq	L_kc_peek_del
+	cmpi.b	#0x3b,%d1
+	jcs	L_kc_peek_normal
+	cmpi.b	#0x3e,%d1
+	jhi	L_kc_peek_normal
+	jbsr	set_pass_fno_cursor
+	jra	L_kc_peek_def
+L_kc_peek_del:
+	move.w	#24,pass_fno.l
+L_kc_peek_def:
+	jbsr	query_pass_def
+	tst.b	pass_ok.l
+	jeq	L_kc_peek_normal
+	andi.w	#0x00ff,%d0
+	jra	L_kc_peek_done
+L_kc_peek_normal:
+	tst.l	work_kmode.l
+	jne	L_kc_peek_on
+	move.w	%d0,%d1	/* OFF: d1=key word for notoggle path */
+	jra	L_kc_peek_notoggle
+L_kc_peek_on:
 	move.w	%d0,%d1		/* save key word (scan in
 				   d1 no longer needed);
 				   kb_toggle_check preserves d1 */
@@ -190,26 +222,20 @@ L_kc_peek_key:
 L_kc_peek_notoggle:
 	move.w	%d1,%d0
 	tst.b	%d0		/* ascii */
-	jne	L_kc_peek_done
+	jeq	L_kc_peek_dummy
+	andi.w	#0x00ff,%d0	/* plain key: ascii only, as MD=0 */
+	jra	L_kc_peek_done
+L_kc_peek_dummy:
 	move.b	#1,%d0		/* dummy ascii for ascii=0 key */
 	jra	L_kc_peek_done
 L_kc_peek_none:
 	moveq.l	#0,%d0
 	jra	L_kc_peek_done
-/* IOCSにキーなし: 旧CONバッファ残留バイトの確認 */
+/* Stage4: no old-CON ND_INPUT residue check in peek.
+   The check itself absorbed definition bytes into old CON
+   (stage0 records).  Answer 0 when IOCS has no key. */
 L_kc_peek_nd:
-	suba.l	#26,%sp
-	movea.l	%sp,%a5
-	moveq.l	#26-1,%d1
-L_kc_peek_clr:
-	clr.b	(%a5)+
-	dbra	%d1,L_kc_peek_clr.l
-	movea.l	%sp,%a5
-	move.b	#5,2(%a5)	/* ND_INPUT先読み */
-	jbsr	call_orig_con
 	moveq.l	#0,%d0
-	move.b	13(%a5),%d0
-	adda.l	#26,%sp
 L_kc_peek_done:
 	movem.l	(%sp)+,%d1-%d2/%a0/%a5
 	rts
@@ -219,6 +245,7 @@ L_kc_chain:
 
 kc_input:
 	movem.l	%d1-%d7/%a0-%a5,-(%sp)
+	move.l	work_kmode.l,kc_entry_kmode.l
 /* gas32: asciiのあるTOGGLEキーは旧ハンドラへ渡さず
    ここで消費してONにし、kc_loopへ入る。 */
 	tst.l	work_kmode.l
@@ -233,9 +260,12 @@ kc_input:
 	jbsr	get_key		/* hook toggles ON, ascii zeroed */
 	jra	kc_loop
 kc_return:
+	andi.l	#0xffff,%d0	/* em.x compares long; clear upper word */
 	movem.l	(%sp)+,%d1-%d7/%a0-%a5
 	rts
 kc_loop:
+	jbsr	retq_pop
+	jne	kc_return	/* queued word (scan/ascii) */
 	tst.w	out_len.l
 	jne	kc_out_byte
 	tst.l	work_kmode.l
@@ -244,19 +274,14 @@ kc_loop:
 	jbsr	empty_pass_peek
 	jne	L_kc_drain
 	jbsr	expand_pass_key	/* gas29: self-expand definition */
-	jeq	kc_loop		/* out_len serves the bytes */
-	jra	kc_chain_input	/* query failed: delegate (gas26) */
+	jra	kc_loop		/* handled (queued or discarded) */
 L_kc_drain:
-	jbsr	drain_old_con
-	tst.w	delq_len.l	/* delq bytes queued */
-	jne	kc_getkey
 	tst.b	pending_flag.l
 	jne	kc_getkey
 	jbsr	empty_pass_wait
 	jne	kc_getkey
 	jbsr	expand_pass_key
-	jeq	kc_loop
-	jra	kc_chain_input
+	jra	kc_loop
 kc_getkey:
 	jbsr	get_key
 	tst.w	%d0
@@ -346,6 +371,18 @@ L_kc_dispatch:
 L_kc_nomatch:
 	cmpi.w	#-2,%d7
 	jne	L_kc_nomatch_esc
+	tst.l	conv_active.l
+	jne	L_kc_nomatch_m2
+	cmpi.b	#0x01,%d6
+	jcs	L_kc_nomatch_m2
+	cmpi.b	#0x1a,%d6
+	jhi	L_kc_nomatch_m2
+	jbsr	kb_is_ctrl
+	jeq	L_kc_nomatch_m2
+	move.w	%d6,%d0
+	andi.w	#0x00ff,%d0
+	jra	kc_return
+L_kc_nomatch_m2:
 /* scanなしカーソルascii ($1C-$1F) はkb_matchで
    LIST_* (候補一覧操作) に一致し、入力状態では無効 (-2)
    としてここで捨てられていた。そのためgas27の
@@ -386,6 +423,28 @@ L_kc_nomatch_esc:
 	move.w	%d6,%d0
 	jra	kc_return
 L_kc_nomatch2:
+	tst.l	conv_active.l
+	jne	L_kc_nomatch2_old
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	cmpi.b	#0x63,%d1
+	jcs	L_kc_ctrl_pass
+	cmpi.b	#0x6c,%d1
+	jhi	L_kc_ctrl_pass
+	jbsr	set_pass_fno_cursor
+	jne	kc_loop
+	clr.b	pass_ok.l
+	jbsr	queue_pass_def
+	jeq	kc_loop
+	jra	kc_loop	/* empty def: discard */
+L_kc_ctrl_pass:
+	jbsr	kb_is_ctrl
+	jeq	L_kc_nomatch2_old
+	move.w	%d6,%d0
+	andi.w	#0x00ff,%d0
+	jeq	L_kc_nomatch2_old
+	jra	kc_return
+L_kc_nomatch2_old:
 	move.w	%d6,%d0
 /* gas21: カーソルキー (scan $3B-$3E) は変換中のみ候補一覧操作
    (action 17-20)。gas24: 空入力時はkc_loop先頭で透過済み。
@@ -410,9 +469,12 @@ L_kc_nomatch2:
 	jbsr	set_pass_fno_cursor	/* d1=scan $3B-$3E */
 	move.l	%d0,-(%sp)
 	jbsr	queue_pass_def
+	jeq	L_kc_cursor_def_ok
 	move.l	(%sp)+,%d0
-	jeq	kc_loop		/* out_len serves the bytes */
-	jra	kc_return	/* 取得失敗: 従来通り */
+	jra	kc_loop	/* empty definition: discard */
+L_kc_cursor_def_ok:
+	move.l	(%sp)+,%d0
+	jra	kc_loop		/* out_len serves the bytes */
 kc_not_cursor:
 /* gas27: scanなしのpending asciiカーソル ($1C-$1F)。
    drain/先読みND_INPUTで旧CONバッファへ吸い込まれた
@@ -467,13 +529,36 @@ kc_not_cursor2:
 	jbsr	arm_pend_def	/* arm definition tail */
 	jra	kc_return	/* 空: そのままアプリへ */
 L_kc_not_pendctl:
-	tst.l	conv_active.l	/* 変換中の通常文字は無視 */
+	jbsr	kb_is_ctrl
 	jne	kc_loop
-	jbsr	kb_is_ctrl	/* gas32: unmatched CTRL+key discarded */
-	jne	kc_loop
+	tst.l	conv_active.l
+	jeq	L_kc_normal_char
+	jbsr	commit_all_queue	/* ASK68K: commit, then next input */
+L_kc_normal_char:
 	move.w	%d6,%d0
 	jbsr	process_input_char
 	jra	kc_loop
+commit_all_queue: /* converting -> commit all, queue output */
+	movem.l	%d0/%a0,-(%sp)
+	moveq.l	#8,%d0
+	jbsr	call_c_conv
+	tst.w	%d0
+	jeq	L_caq_done
+	move.w	%d0,out_len.l
+	lea.l	out_buf.l,%a0
+	move.l	%a0,out_ptr.l
+	clr.l	conv_active.l
+	clr.w	edit_len.l
+	clr.b	edit_buf.l
+	clr.w	rom_len.l
+	clr.b	rom_buf.l
+	clr.b	pending_flag.l
+	bsr.w	draw_sysline
+	jbsr	retq_push_out
+L_caq_done:
+	movem.l	(%sp)+,%d0/%a0
+	rts
+
 kc_toggle_key:
 /* gas32: toggle consumed by hook (OFF already) or pending
    ascii toggle: turn OFF here and chain to old handler. */
@@ -574,9 +659,10 @@ kc_cancel:	/* CANCEL_CONVERSION (gas34, d6=key) */
 	cmpi.b	#0x1b,%d6
 	jne	kc_loop		/* 入力中CTRL+G等は読み捨て */
 	move.w	%d6,%d0
+	andi.w	#0x00ff,%d0	/* ESC: ascii only like OFF */
 	move.w	%d6,%d1
 	lsr.w	#8,%d1
-	jne	kc_return	/* 実ESCキー (scan付き) は従来通り */
+	jne	kc_return	/* 実ESCキー (scan付き) */
 	move.w	edit_len.l,%d1
 	add.w	rom_len.l,%d1
 	jne	kc_return	/* 入力あり: 従来通り */
@@ -684,12 +770,11 @@ kc_chain_input:
    and is swallowed once. */
 	tst.l	work_kmode.l
 	jne	L_kc_chain_tail	/* ON: empty-pass delegate, as before */
+	tst.l	kc_entry_kmode.l
+	jeq	L_kc_off_read	/* ordinary OFF entry: fresh toggle re-ONs */
 	move.b	#1,kc_swallow_no_toggle.l
 L_kc_off_read:
-	move.l	%a6,-(%sp)	/* old handler may clobber a6 */
-	movea.l	old_ff24.l,%a0
-	jsr	(%a0)		/* a6 = MD=0 args, d0 = key word */
-	movea.l	(%sp)+,%a6
+	jbsr	get_key	/* 0.2: self read, no old-handler chain */
 	tst.w	%d0
 	jeq	L_kc_off_swallow_chk /* $0000 is not a key;
 				   swallow and read again
@@ -702,6 +787,8 @@ L_kc_off_read:
 	jeq	L_kc_off_swallow_chk
 	cmpi.b	#0x71,%d1	/* CTRL press */
 	jeq	L_kc_off_swallow_chk
+	cmpi.b	#0x80,%d1
+	jcc	L_kc_off_swallow_chk /* release event: swallow */
 	cmpi.b	#0xf0,%d1
 	jcs	L_kc_off_toggle	/* scan < $F0: check toggle slots */
 	cmpi.b	#0xf3,%d1
@@ -724,7 +811,36 @@ L_kc_off_tnext:
 	addq.l	#4,%a0
 	dbra	%d2,L_kc_off_tloop.l
 	clr.b	kc_swallow_no_toggle.l
-	jra	kc_return	/* real key: return d0 as-is */
+	move.l	%d0,-(%sp)
+	jbsr	set_pass_fno_cursor
+	jeq	L_kc_off_def_pop
+	move.l	(%sp)+,%d0
+	jra	L_kc_off_plain
+L_kc_off_def_pop:
+	move.l	(%sp)+,%d0
+L_kc_off_def:
+	move.l	%d0,-(%sp)
+	jbsr	queue_pass_def
+	jeq	L_kc_off_def_ok	/* Z=1: queued; test before
+				   restoring d0 (move sets CCR) */
+	move.l	(%sp)+,%d0
+	jra	L_kc_off_read	/* empty definition: discard, next key */
+L_kc_off_def_ok:
+	move.l	(%sp)+,%d0
+	jbsr	retq_pop
+	jra	kc_return
+L_kc_off_plain:
+	tst.b	%d0
+	jeq	L_kc_off_read	/* Stage3: unknown ascii=0 (XF/OPT)
+				   returns nothing in ASK68K _KEYCTRL
+				   either; consume and discard */
+	andi.w	#0x00ff,%d0	/* plain key: old handler returned
+				   ascii only (scan=0), e.g. q=$0071.
+				   scan/ascii here breaks ED.X/em.x. */
+L_kc_off_push:
+	jbsr	retq_push	/* 0.2: return via queue */
+	jbsr	retq_pop
+	jra	kc_return
 L_kc_off_swallow_tgl:
 	clr.b	kc_swallow_no_toggle.l	/* stale toggle eaten: re-arm hook */
 	jra	L_kc_off_swallow
@@ -790,15 +906,25 @@ kc_bs:	/* BS/DEL: 入力があればFEP内削除、空ならアプリへ透過 (
 	move.w	#24,pass_fno.l
 	move.l	%d0,-(%sp)
 	jbsr	queue_pass_def
+	jeq	L_kc_bs_def_ok
 	move.l	(%sp)+,%d0
-	jeq	kc_loop
 	jra	kc_return
-L_kc_bs_ascii:	/* scanなしBS/DEL ascii素通し */
+L_kc_bs_def_ok:
+	move.l	(%sp)+,%d0
+	jra	kc_loop
+L_kc_bs_ascii:	/* BS/DEL ascii素通し: asciiのみ返す
+	   (scan付き $0F08 のまま返すとED.Xで効きが不規則) */
 	tst.b	%d1
-	jne	kc_return	/* scan付きBS等は従来通り */
+	jeq	L_kc_bs_arm
+	andi.w	#0x00ff,%d0
+	jra	kc_return
+L_kc_bs_arm:
 	jbsr	arm_pend_def	/* DEL定義先頭なら続きも素通し */
 	jra	kc_return
 L_kc_bs_del:
+	jbsr	bs_delete_last
+	jra	kc_loop
+L_kc_del_at:
 	jbsr	bs_delete_last
 	jra	kc_loop
 kc_bs_rom:
@@ -866,6 +992,7 @@ kc_commit_draw:
 	   来ないため、ここで描かないと変換表示が残留する
 	   (CON経路L_ent_outは従来から描画していた) */
 	bsr.w	draw_sysline
+	jbsr	retq_push_out
 	jra	kc_loop
 kc_enter_input:
 	move.w	edit_len.l,%d0
@@ -894,8 +1021,90 @@ kc_flush:
 	lea.l	out_buf.l,%a0
 	move.l	%a0,out_ptr.l
 	bsr.w	draw_sysline
+	jbsr	retq_push_out
 	jra	kc_loop
 
+
+/* 0.2 return queue primitives.
+   retq_push: d0.w=scan/ascii -> Z=1 ok, Z=0 full (dropped)
+   retq_pop: -> d0.w word, Z=1 empty
+   retq_peek: -> d0.w head word, Z=1 empty (no consume)
+   retq_clear: empty the queue
+   Clobber d1/a0 (push/pop/peek). */
+retq_push:
+	move.w	retq_tail.l,%d1
+	addq.w	#1,%d1
+	andi.w	#511,%d1
+	cmp.w	retq_head.l,%d1
+	jeq	L_retq_full	/* full: do not overwrite head */
+	lea.l	retq_buf.l,%a0
+	move.w	retq_tail.l,%d1
+	add.w	%d1,%d1
+	move.w	%d0,(%a0,%d1.w)
+	lsr.w	#1,%d1
+	addq.w	#1,%d1
+	andi.w	#511,%d1
+	move.w	%d1,retq_tail.l
+	moveq.l	#0,%d1	/* Z=1 */
+	rts
+L_retq_full:
+	moveq.l	#1,%d1	/* Z=0: full, not queued */
+	rts
+retq_pop:
+	move.w	retq_head.l,%d1
+	cmp.w	retq_tail.l,%d1
+	jeq	L_retq_empty
+	lea.l	retq_buf.l,%a0
+	add.w	%d1,%d1
+	move.w	(%a0,%d1.w),%d0
+	lsr.w	#1,%d1
+	addq.w	#1,%d1
+	andi.w	#511,%d1
+	move.w	%d1,retq_head.l
+	tst.w	%d0
+	jne	L_retq_pop_done
+	moveq.l	#1,%d1	/* word 0: keep Z=0 (not empty) */
+	rts
+L_retq_pop_done:
+	rts
+L_retq_empty:
+	moveq.l	#0,%d0	/* Z=1 */
+	rts
+retq_peek:
+	move.w	retq_head.l,%d1
+	cmp.w	retq_tail.l,%d1
+	jeq	L_retq_empty
+	lea.l	retq_buf.l,%a0
+	add.w	%d1,%d1
+	move.w	(%a0,%d1.w),%d0
+	lsr.w	#1,%d1
+	tst.w	%d0
+	jne	L_retq_pop_done
+	moveq.l	#1,%d1
+	rts
+retq_clear:
+	clr.w	retq_head.l
+	clr.w	retq_tail.l
+	rts
+/* transfer out_buf bytes (scan=0) into retq, clear out_len.
+   Preserves d2-d7/a1-a6. */
+retq_push_out:
+	movem.l	%d2/%a1,-(%sp)
+	move.w	out_len.l,%d2
+	jeq	L_rpo_done
+	movea.l	out_ptr.l,%a1
+	subq.w	#1,%d2
+L_rpo_loop:
+	moveq.l	#0,%d0
+	move.b	(%a1)+,%d0
+	jbsr	retq_push
+	dbra	%d2,L_rpo_loop.l
+	clr.w	out_len.l
+	lea.l	out_buf.l,%a1
+	move.l	%a1,out_ptr.l
+L_rpo_done:
+	movem.l	(%sp)+,%d2/%a1
+	rts
 
 interrupt:
 	movem.l	%d1-%d7/%a0-%a6,-(%sp)
@@ -909,6 +1118,15 @@ L_not_init:
 	jeq	cmd_input
 	cmpi.b	#5,%d0
 	jeq	cmd_nd_input
+	cmpi.b	#7,%d0
+	jne	L_not_flush
+	/* INPUT_FLUSH (assumed): discard queued return bytes,
+	   then chain so old CON flushes its own buffer */
+	jbsr	retq_clear
+	clr.w	out_len.l
+	clr.b	pending_flag.l
+	clr.b	pend_def_remain.l
+L_not_flush:
 	jbsr	call_orig_con
 	movem.l	(%sp)+,%d1-%d7/%a0-%a6
 	rts
@@ -952,6 +1170,16 @@ cmd_nd_input:
    ここではキーを消費せず定義の先頭バイトを先読み
    バイトとして返し、同じ打鍵でINPUTを開始させる。
    INPUT側のexpand_pass_keyが定義全体をout_bufへ積む。 */
+	jbsr	retq_peek
+	jeq	L_nd_out
+	tst.b	%d0
+	jne	L_nd_retq_ans
+	move.b	#1,%d0
+L_nd_retq_ans:
+	move.b	%d0,13(%a5)
+	clr.w	%d0
+	jra	intr_exit
+L_nd_out:
 	tst.w	out_len.l
 	jeq	L_nd_chk
 	movea.l	out_ptr.l,%a0
@@ -1008,11 +1236,62 @@ L_nd_cursor_peek:
 	clr.w	%d0
 	jra	intr_exit
 L_nd_orig:
-	jbsr	call_orig_con
-	movem.l	(%sp)+,%d1-%d7/%a0-%a6
-	rts
+	/* 0.2: ND_INPUT self peek, no old-CON delegate.
+	   Delegating absorbs the waiting key into the old
+	   CON buffer; the following INPUT self-read then
+	   waits for the next key (first key lost/delayed).
+	   Answer from _B_KEYSNS without consuming: ascii
+	   as-is, cursor/DEL definition first byte, other
+	   ascii=0 keys dummy 1 so INPUT starts this press.
+	   Modifier/release events are consumed and re-peeked. */
+	moveq.l	#8,%d2		/* consume bound */
+L_nd_self_loop:
+	moveq.l	#1,%d0		/* IOCS _B_KEYSNS */
+	trap	#15
+	tst.w	%d0
+	jeq	L_nd_none
+	move.w	%d0,%d1
+	lsr.w	#8,%d1		/* scan */
+	tst.b	%d0
+	jne	L_nd_ascii
+	cmpi.b	#0x70,%d1
+	jcc	L_nd_consume	/* modifier/release */
+	jbsr	set_pass_fno_cursor
+	jne	L_nd_dummy
+L_nd_def:
+	jbsr	query_pass_def
+	tst.b	pass_ok.l
+	jeq	L_nd_dummy
+	move.b	%d0,13(%a5)
+	clr.w	%d0
+	jra	intr_exit
+L_nd_consume:
+	tst.w	%d2
+	jeq	L_nd_none
+	subq.w	#1,%d2
+	moveq.l	#0,%d0		/* IOCS _B_KEYINP: consume */
+	trap	#15
+	jra	L_nd_self_loop
+L_nd_ascii:
+	move.b	%d0,13(%a5)
+	clr.w	%d0
+	jra	intr_exit
+L_nd_dummy:
+	move.b	#1,13(%a5)
+	clr.w	%d0
+	jra	intr_exit
+L_nd_none:
+	clr.b	13(%a5)
+	clr.w	%d0
+	jra	intr_exit
 
 cmd_input:
+	jbsr	retq_pop
+	jeq	L_in_out
+	jbsr	return_input_byte
+	clr.w	%d0
+	jra	intr_exit
+L_in_out:
 	tst.w	out_len.l
 	jeq	L_in_chk_fep
 	movea.l	out_ptr.l,%a0
@@ -1026,118 +1305,56 @@ L_in_chk_fep:
 	tst.l	work_kmode.l
 	jeq	L_in_off
 	jbsr	empty_pass_peek
-	jne	L_in_drain
-	jbsr	expand_pass_key	/* gas29: self-expand definition */
-	jeq	cmd_input	/* out_len serves the bytes */
-	jra	L_in_off	/* query failed: delegate (gas26) */
-L_in_drain:
-	jbsr	drain_old_con
-	jra	fep_input_loop
+	jne	fep_input_loop
+	jbsr	expand_pass_key
+	jra	cmd_input
 L_in_off:
 /* gas32: FEP OFFでasciiのあるTOGGLEキーが待っていれば
    ここで消費してONにし、同じINPUT呼び出しでFEPループへ
    入る。旧CONへ委譲するとascii (CTRL+O等) がアプリへ
    渡ってしまう。ascii=0トグルは従来通り委譲。 */
-	tst.l	work_kmode.l
-	jne	L_in_delegate
+L_in_off_self:
+	/* 0.2: OFF CON INPUT self-read, no old-CON delegate.
+	   Plain ascii returns 1 byte; cursor/DEL queue their
+	   definition; toggle enters FEP loop in this call;
+	   modifiers/releases are swallowed.  Unknown ascii=0
+	   keys still delegate (fn-key definitions etc.). */
 	jbsr	kb_peek_match
 	tst.w	%d0
-	jne	L_in_delegate	/* func 0 only */
+	jne	L_in_off_read
 	tst.b	%d1
-	jeq	L_in_delegate
-	jbsr	get_key		/* hook toggles ON, ascii zeroed */
-	jra	fep_input_loop
-L_in_delegate:
-	/* 委譲入口のkmodeを記録。未確定OFF後の委譲INPUTは
-	   ブロッキング読みで開いたままONを跨ぎ、次ONの最初の
-	   キーをアプリへ返してしまう。
-	   入口OFF→返却時ONなら返却バイトをアプリへ返さず
-	   delqへ取り込み、FEPループで処理する。入口ONの委譲
-	   (空入力カーソル/DEL透過のquery失敗時) は従来通り。 */
-	move.l	work_kmode.l,del_entry_kmode.l
-	jbsr	call_orig_con
-	tst.l	del_entry_kmode.l
-	jne	L_del_return	/* 入口ON: 透過返却を壊さない */
+	jeq	L_in_off_read
+	jbsr	get_key		/* hook toggles, ascii zeroed */
 	tst.l	work_kmode.l
-	jeq	L_del_return	/* OFFのまま: 従来通り */
-	movea.l	req_ptr.l,%a5	/* 旧CONがa5を壊す可能性に備える */
-	move.l	18(%a5),%d0	/* 返却バイト数 */
-	jle	fep_input_loop	/* 0バイト (トグル消費等): FEPへ */
-	movea.l	14(%a5),%a0	/* 返却バッファ */
-	lea.l	delq_buf.l,%a1
-	move.w	delq_len.l,%d1
-	adda.w	%d1,%a1		/* 追記位置 (残留分は先行バイト) */
-	clr.l	%d2
-	move.w	#256,%d2
-	sub.w	%d1,%d2		/* 空き */
-	jle	fep_input_loop	/* 満杯: 取り込めない (通常起きない) */
-	cmp.l	%d2,%d0
-	jls	L_del_count_ok
-	move.l	%d2,%d0		/* 256Bで打ち切り */
-L_del_count_ok:
-	add.w	%d0,delq_len.l
-	subq.l	#1,%d0
-L_del_copy:
-	move.b	(%a0)+,(%a1)+	/* ascii=0バイトも含む。get_keyが
-				   0を返しループ側で捨てる (トグル) */
-	dbra	%d0,L_del_copy.l
-	jra	fep_input_loop	/* 同じINPUT呼び出しでFEP処理へ */
-L_del_return:
-	movem.l	(%sp)+,%d1-%d7/%a0-%a6
-	rts
-
-drain_old_con:
-/* gas32: 定義済みキーが待っている間はdrainしない。
-   ND_INPUT先読みで旧CONへ吸い込むとscan/修飾が失われ、
-   再定義可能キーでは定義展開まで始まってしまう。
-   ループ側get_keyに直接取らせる。 */
-	jbsr	kb_peek_match
-	tst.w	%d0
-	jge	L_doc_skip	/* func>=0: defined key waiting */
-	cmpi.w	#-2,%d0
-	jeq	L_doc_skip	/* matched but invalid in this state */
-/* 旧CONバッファに残った1バイトがあれば取り出してFEPへ入れる。
-   gas18: IOCSにasciiなしキー (XFキー等) が待っている場合は
-   ND_INPUT先読みで旧CONへ吸い込んで消してしまうため、
-   drainせずget_key (_B_KEYINP) に直接取らせる。 */
-	moveq.l	#1,%d0	/* IOCS _B_KEYSNS */
-	trap	#15
-	tst.w	%d0
-	jeq	L_doc_do	/* IOCSにキーなし: 残留バイト確認へ */
+	jeq	L_in_off_self	/* toggled OFF: keep self-reading */
+	jra	fep_input_loop
+L_in_off_read:
+	jbsr	get_key
+	tst.l	work_kmode.l
+	jne	fep_input_loop	/* toggled ON while waiting */
 	tst.b	%d0
-	jeq	L_doc_skip	/* ascii=0キー待機中: drainしない */
-	cmpi.b	#0x7f,%d0	/* gas26: DEL待機中もdrainしない */
-	jeq	L_doc_skip	/* (scanが失われ透過判定できなくなる) */
-	cmpi.b	#0x1c,%d0	/* カーソル ascii $1C-$1F も同様 */
-	jcs	L_doc_do
-	cmpi.b	#0x1f,%d0
-	jls	L_doc_skip
-L_doc_do:
-	move.l	%a5,-(%sp)
-	suba.l	#26,%sp
-	movea.l	%sp,%a5
-	moveq.l	#26-1,%d1
-L_doc_clr:
-	clr.b	(%a5)+
-	dbra	%d1,L_doc_clr.l
-	movea.l	%sp,%a5
-	move.b	#5,2(%a5)	/* 先読み入力 */
-	jbsr	call_orig_con
-	move.b	13(%a5),%d0
-	jeq	L_doc_done
-	move.b	%d0,-(%sp)
-	move.b	#4,2(%a5)	/* INPUTで取り除く */
-	lea.l	drain_buf.l,%a0
-	move.l	%a0,14(%a5)
-	move.l	#1,18(%a5)
-	jbsr	call_orig_con
-	move.b	(%sp)+,pending_byte.l
-	move.b	#1,pending_flag.l
-L_doc_done:
-	adda.l	#26,%sp
-	movea.l	(%sp)+,%a5
-L_doc_skip:
-	rts
+	jne	L_in_off_ascii
+	move.w	%d0,%d1
+	lsr.w	#8,%d1		/* scan */
+	cmpi.b	#0x70,%d1
+	jcc	L_in_off_self	/* modifier/release: swallow */
+	move.l	%d0,-(%sp)
+	jbsr	set_pass_fno_cursor
+	jeq	L_in_off_def_pop
+	move.l	(%sp)+,%d0
+	jra	L_in_off_self	/* Stage3: unknown ascii=0 (XF etc.)
+				   returns nothing in CON INPUT (fprobe 1);
+				   consume and discard, no delegate */
+L_in_off_def_pop:
+	move.l	(%sp)+,%d0
+L_in_off_def:
+	jbsr	queue_pass_def
+	jeq	cmd_input	/* retq serves definition bytes */
+	jra	L_in_off_self	/* query failed: keep waiting */
+L_in_off_ascii:
+	jbsr	return_input_byte
+	clr.w	%d0
+	jra	intr_exit
 drain_buf:
 	.byte	0
 	.balign	2
@@ -1156,23 +1373,53 @@ drain_buf:
 /* gas31: d1=scan $3B-$3E -> pass_fno (LEFT=26, UP=25,
    RIGHT=27, DOWN=28).  Clobbers nothing else. */
 set_pass_fno_cursor:
-	cmpi.b	#0x3b,%d1
-	jeq	L_spfc_left
-	cmpi.b	#0x3c,%d1
-	jeq	L_spfc_up
-	cmpi.b	#0x3d,%d1
-	jeq	L_spfc_right
-	move.w	#28,pass_fno.l
+	/* scan d1 -> _FNCKEY fno for redefinable keys:
+	   HOME36=31 DEL37=24 ROLLUP38=21 ROLLDOWN39=22
+	   UNDO3A=32 LEFT3B=26 UP3C=25 RIGHT3D=27 DOWN3E=28
+	   CLR3F=29 HELP54=30 INS5E=23 F1-F10 63-6C=1-10
+	   (SHIFT+F1-F10 = 11-20, by SFTSNS bit0 at call time).
+	   Z=1 mapped, Z=0 not.  Clobbers d0/a0. */
+	lea.l	pass_scan_table.l,%a0
+L_spfc_loop:
+	move.b	(%a0)+,%d0
+	jeq	L_spfc_no
+	cmp.b	%d1,%d0
+	jeq	L_spfc_yes
+	addq.l	#1,%a0
+	jra	L_spfc_loop
+L_spfc_yes:
+	moveq.l	#0,%d0
+	move.b	(%a0),%d0
+	cmpi.b	#10,%d0
+	jhi	L_spfc_set	/* not F1-F10: no shift adjust */
+	move.w	%d0,-(%sp)
+	jbsr	get_sftsns
+	move.l	%d0,-(%sp)	/* save SFTSNS: restoring fno
+				   with move would overwrite CCR */
+	move.w	4(%sp),%d0
+	btst.b	#0,3(%sp)	/* SFTSNS low byte; memory btst is byte-only */
+	jeq	L_spfc_set_pop
+	addq.l	#6,%sp
+	addi.w	#10,%d0	/* SHIFT+F1-F10: fno 11-20 */
+	jra	L_spfc_set
+L_spfc_set_pop:
+	addq.l	#6,%sp
+	jra	L_spfc_set
+	/* (old fallthrough kept unreachable) */
+L_spfc_set:
+	move.w	%d0,pass_fno.l
+	moveq.l	#0,%d0	/* Z=1 */
 	rts
-L_spfc_left:
-	move.w	#26,pass_fno.l
+L_spfc_no:
+	moveq.l	#1,%d0	/* Z=0 */
 	rts
-L_spfc_up:
-	move.w	#25,pass_fno.l
-	rts
-L_spfc_right:
-	move.w	#27,pass_fno.l
-	rts
+pass_scan_table:
+	.byte	0x36,31,0x37,24,0x38,21,0x39,22,0x3a,32
+	.byte	0x3b,26,0x3c,25,0x3d,27,0x3e,28,0x3f,29
+	.byte	0x54,30,0x5e,23
+	.byte	0x63,1,0x64,2,0x65,3,0x66,4,0x67,5
+	.byte	0x68,6,0x69,7,0x6a,8,0x6b,9,0x6c,10,0
+	.balign	2
 
 empty_pass_wait:
 	moveq.l	#1,%d1	/* 1 = wait for a key */
@@ -1214,16 +1461,10 @@ L_epw_classify:
 	move.w	%d2,%d0
 	move.w	%d0,%d1
 	lsr.w	#8,%d1	/* scan */
-	cmpi.b	#0x37,%d1	/* DEL */
-	jeq	L_epw_del
-	cmpi.b	#0x3b,%d1	/* LEFT */
-	jeq	L_epw_left
-	cmpi.b	#0x3c,%d1	/* UP */
-	jeq	L_epw_up
-	cmpi.b	#0x3d,%d1	/* RIGHT */
-	jeq	L_epw_right
-	cmpi.b	#0x3e,%d1	/* DOWN */
-	jeq	L_epw_down
+L_epw_map:	/* F1-F10 also pass while ON (ASK68K) */
+	jbsr	set_pass_fno_cursor
+	jeq	L_epw_yes	/* redefinable key: passthrough */
+	move.w	%d2,%d0	/* restore key word for ascii classify */
 /* gas34: ascii classification only for scan-less bytes.
    A scan key that is not cursor/DEL must not be classified
    by its ascii byte: CTRL+BACKSLASH is scan $0E ascii $1C
@@ -1321,33 +1562,41 @@ L_apd_done:
 
 /* gas31: query the definition for pass_fno via the old
    _FNCKEY handler.  On success pass_ok=1, d0.b = first
-   definition byte, pass_def_len = length (1-5), and
+   definition byte, pass_def_len = length (1-31; FNO 1-20 definitions
+   are up to 31 bytes + $00, FNO 21-32 up to 5 + $00), and
    fnckey_buf holds the bytes.  Preserves d1-d7/a0-a6
    (a5 request packet included).  Does not consume
    any key, so cmd_nd_input can peek with it. */
+pack_pass_def:
+	moveq.l	#0,%d0
+	move.b	fnckey_buf+1.l,%d0
+	lsl.w	#8,%d0
+	move.b	fnckey_buf.l,%d0
+	rts
 query_pass_def:
 	movem.l	%d1-%d7/%a0-%a6,-(%sp)
 	clr.b	pass_ok.l
 	clr.w	pass_def_len.l
-	movea.l	old_ff21.l,%a0
-	move.l	%a0,%d0
-	jeq	L_qpd_done
-	btst.l	#0,%d0
-	jne	L_qpd_done
+L_qpd_query:
+	/* Query via the CURRENT _FNCKEY vector (DOS trap), not
+	   old_ff21: HISTORY.X/em.x installed after MoFEP set
+	   their definitions through their own _ff21 hook, and
+	   bypassing it reads stale Human defaults (DIR strings). */
 	lea.l	fnckey_buf.l,%a1
-	clr.l	(%a1)
-	clr.w	4(%a1)
+	moveq.l	#7,%d1	/* clear 32 bytes: FNO 1-20 buffer size */
+L_qpd_clr:
+	clr.l	(%a1)+
+	dbra	%d1,L_qpd_clr.l
 	pea.l	fnckey_buf.l	/* BUFFER */
 	move.w	pass_fno.l,-(%sp)	/* MODE = MD(0)<<8 | FNO */
-	movea.l	%sp,%a6
-	jsr	(%a0)
+	.word	0xff21	/* DOS _FNCKEY via current vector */
 	addq.l	#6,%sp
 	tst.l	%d0
 	jne	L_qpd_done	/* query failed */
 	lea.l	fnckey_buf.l,%a1
 	moveq.l	#0,%d1	/* definition length */
 L_qpd_len:
-	cmpi.w	#5,%d1
+	cmpi.w	#31,%d1
 	jcc	L_qpd_have
 	tst.b	(%a1,%d1.w)
 	jeq	L_qpd_have
@@ -1356,6 +1605,23 @@ L_qpd_len:
 L_qpd_have:
 	tst.w	%d1
 	jeq	L_qpd_done	/* empty definition */
+	/* $FE-prefixed definition: $FE + 7-byte display label
+	   + key data (manual format).  Queue key data only,
+	   from offset 8. */
+	cmpi.b	#0xfe,fnckey_buf.l
+	jne	L_qpd_set
+	cmpi.w	#8,%d1
+	jls	L_qpd_done
+	lea.l	fnckey_buf.l,%a1
+	subq.w	#8,%d1
+	moveq.l	#0,%d3
+L_qpd_mv:
+	cmp.w	%d1,%d3
+	jcc	L_qpd_set
+	move.b	8(%a1,%d3.w),(%a1,%d3.w)
+	addq.w	#1,%d3
+	jra	L_qpd_mv
+L_qpd_set:
 	move.w	%d1,pass_def_len.l
 	move.b	#1,pass_ok.l
 L_qpd_done:
@@ -1376,9 +1642,13 @@ L_qpd_yes:
    already consumed the scan key via get_key).
    Returns Z=1 on success.  Preserves d1-d7/a0-a6. */
 queue_pass_def:
+	tst.b	pass_ok.l
+	jne	L_qdef_cached	/* peek query cache: re-query after
+				   consuming the key may truncate */
 	jbsr	query_pass_def
 	tst.b	pass_ok.l
 	jeq	L_qdef_no
+L_qdef_cached:
 	movem.l	%d1-%d2/%a1-%a2,-(%sp)
 	move.w	pass_def_len.l,%d1
 	lea.l	fnckey_buf.l,%a1
@@ -1392,7 +1662,9 @@ L_qdef_copy:
 	lea.l	out_buf.l,%a2
 	move.l	%a2,out_ptr.l
 	movem.l	(%sp)+,%d1-%d2/%a1-%a2
-	moveq.l	#0,%d0	/* Z=1: out_len queued */
+	jbsr	retq_push_out
+	clr.b	pass_ok.l
+	moveq.l	#0,%d0	/* Z=1: queued in retq */
 	rts
 L_qdef_no:
 	moveq.l	#1,%d0	/* Z=0: failure */
@@ -1401,7 +1673,13 @@ L_qdef_no:
 expand_pass_key:
 	jbsr	query_pass_def
 	tst.b	pass_ok.l
-	jeq	L_epk_no	/* key still unconsumed: delegate */
+	jne	L_epk_yes
+	movem.l	%d1-%d7/%a0-%a6,-(%sp)
+	jbsr	get_key
+	movem.l	(%sp)+,%d1-%d7/%a0-%a6
+	moveq.l	#0,%d0
+	rts
+L_epk_yes:
 /* consume the waiting cursor/DEL key (pending_flag is
    0 here, so get_key is _B_KEYINP; queue FIFO means it
    is the key empty_pass_* classified) */
@@ -1419,7 +1697,7 @@ pass_fno:	.word	0
 pass_ok:	.byte	0
 	.balign	2
 pass_def_len:	.word	0
-fnckey_buf:	.space	8
+fnckey_buf:	.space	32	/* FNO 1-20: 31 bytes + $00 */
 	.balign	2
 /* ---------- gas32: keybind table helpers ----------
    Table layout (mofep_keybind.c): kb_slots[func][slot],
@@ -1552,26 +1830,6 @@ L_kic_yes:
 	rts
 
 get_key:
-	/* delq (委譲返却から取り込んだ先行バイト) を
-	   pendingより先に返す。drain回収のpendingはdelqより
-	   後のバイトのため、この順序で入力順が保たれる。 */
-	move.w	delq_idx.l,%d0
-	cmp.w	delq_len.l,%d0
-	jcc	L_gk_pending
-	move.l	%a0,-(%sp)
-	lea.l	delq_buf.l,%a0
-	adda.w	%d0,%a0
-	addq.w	#1,%d0
-	cmp.w	delq_len.l,%d0
-	jcs	L_gk_delq_keep
-	clr.w	delq_len.l
-	clr.w	%d0
-L_gk_delq_keep:
-	move.w	%d0,delq_idx.l
-	moveq.l	#0,%d0
-	move.b	(%a0),%d0
-	movea.l	(%sp)+,%a0
-	rts
 L_gk_pending:
 	tst.b	pending_flag.l
 	jeq	L_gk_keyinp
@@ -1580,14 +1838,10 @@ L_gk_pending:
 	move.b	pending_byte.l,%d0
 	rts
 L_gk_keyinp:
-	moveq.l	#0,%d0	/* IOCS _B_KEYINP */
+	moveq.l	#0,%d0	/* IOCS _B_KEYINP (no hook) */
 	trap	#15
-	rts
-
-h_keyinp:
+	/* toggle detection, formerly h_keyinp hook */
 	movem.l	%d1-%d2/%a0,-(%sp)
-	movea.l	old_keyinp.l,%a0
-	jsr	(%a0)
 	move.l	%d0,%d2		/* key word */
 	tst.b	kc_swallow_no_toggle.l	/* swallow read in
 					   kc_chain_input; do not let the
@@ -1708,23 +1962,12 @@ L_frte_done:
 
 fep_input_loop:
 	bsr.w	draw_sysline
-	tst.w	delq_len.l	/* 取り込み済みバイトを先に処理 */
-	jne	L_fep_getkey
-	tst.b	pending_flag.l
-	jne	L_fep_getkey
-	jbsr	drain_old_con	/* gas30: ND_INPUTが旧CONへ吸い込んだ
-				   展開バイト等の残留を先に回収
-				   (kc_loopと対。asciiなし/カーソル/DEL
-				   待機中はdrain側ガードで吸わない) */
 	tst.b	pending_flag.l
 	jne	L_fep_getkey
 	jbsr	empty_pass_wait
 	jne	L_fep_getkey
-	jbsr	expand_pass_key	/* gas29: self-expand definition */
-	jeq	cmd_input	/* out_len serves the bytes */
-	jbsr	call_orig_con	/* query failed: delegate (gas26) */
-	movem.l	(%sp)+,%d1-%d7/%a0-%a6
-	rts
+	jbsr	expand_pass_key
+	jra	cmd_input
 L_fep_getkey:
 	jbsr	get_key
 	tst.w	%d0
@@ -1811,6 +2054,20 @@ L_fep_dispatch:
 L_fep_nomatch:
 	cmpi.w	#-2,%d7
 	jne	L_fep_nomatch_esc
+	tst.l	conv_active.l
+	jne	L_fep_nomatch_m2
+	cmpi.b	#0x01,%d6
+	jcs	L_fep_nomatch_m2
+	cmpi.b	#0x1a,%d6
+	jhi	L_fep_nomatch_m2
+	jbsr	kb_is_ctrl
+	jeq	L_fep_nomatch_m2
+	move.w	%d6,%d0
+	andi.w	#0x00ff,%d0
+	jbsr	return_input_byte
+	clr.w	%d0
+	jmp	intr_exit.l
+L_fep_nomatch_m2:
 /* scanなしカーソルascii ($1C-$1F) の-2読み捨てで
    定義の続きだけが再解釈される問題 (KEYCTRL経路
    L_kc_nomatchと対)。空入力・非変換中ならarmして素通し。 */
@@ -1845,6 +2102,30 @@ L_fep_nomatch_esc:
 	move.w	%d6,%d0
 	jra	L_fep_esc	/* legacy input-state ESC handling */
 L_fep_nomatch2:
+	tst.l	conv_active.l
+	jne	L_fep_nomatch2_old
+	move.w	%d6,%d1
+	lsr.w	#8,%d1
+	cmpi.b	#0x63,%d1
+	jcs	L_fep_ctrl_pass
+	cmpi.b	#0x6c,%d1
+	jhi	L_fep_ctrl_pass
+	jbsr	set_pass_fno_cursor
+	jne	fep_input_loop
+	clr.b	pass_ok.l
+	jbsr	queue_pass_def
+	jeq	cmd_input
+	jra	fep_input_loop
+L_fep_ctrl_pass:
+	jbsr	kb_is_ctrl
+	jeq	L_fep_nomatch2_old
+	move.w	%d6,%d0
+	andi.w	#0x00ff,%d0
+	jeq	L_fep_nomatch2_old
+	jbsr	return_input_byte
+	clr.w	%d0
+	jmp	intr_exit.l
+L_fep_nomatch2_old:
 	move.w	%d6,%d0
 /* gas21: カーソルキー (scan $3B-$3E) は変換中のみ候補一覧操作
    (action 17-20)。gas24: 空入力時はループ先頭で旧CONへ
@@ -1868,11 +2149,12 @@ L_fep_nomatch2:
 	jbsr	set_pass_fno_cursor	/* d1=scan $3B-$3E */
 	move.l	%d0,-(%sp)
 	jbsr	queue_pass_def
+	jeq	L_fep_cursor_def_ok
 	move.l	(%sp)+,%d0
-	jeq	cmd_input	/* out_len serves the bytes */
-	jbsr	return_input_byte	/* 取得失敗: 従来通り */
-	clr.w	%d0
-	jmp	intr_exit.l
+	jra	fep_input_loop	/* empty definition: discard */
+L_fep_cursor_def_ok:
+	move.l	(%sp)+,%d0
+	jra	cmd_input	/* out_len serves the bytes */
 L_fep_not_cursor:
 /* gas27: scanなしpending asciiカーソル ($1C-$1F) の振り分け
    (KEYCTRL経路kc_not_cursorと対。drainで吸い込まれた
@@ -1926,10 +2208,12 @@ L_fep_not_cursor2:
 	clr.w	%d0
 	jmp	intr_exit.l
 L_fep_not_pendctl:
-	tst.l	conv_active.l	/* 変換中の通常文字は無視 */
+	jbsr	kb_is_ctrl
 	jne	fep_input_loop
-	jbsr	kb_is_ctrl	/* gas32: unmatched CTRL+key discarded */
-	jne	fep_input_loop
+	tst.l	conv_active.l
+	jeq	L_fep_normal_char
+	jbsr	commit_all_queue
+L_fep_normal_char:
 	move.w	%d6,%d0
 	jbsr	process_input_char
 	jra	fep_input_loop
@@ -1957,8 +2241,7 @@ L_fep_esc_ret:
 	clr.w	%d0
 	jmp	intr_exit.l
 L_fep_esc_input:
-	jbsr	process_input_char	/* 入力中ESCは従来動作 */
-	jra	fep_input_loop
+	jra	L_fep_esc_ret	/* ASK68K: ESC passes with input too */
 L_fep_cancel:
 	moveq.l	#7,%d0	/* 変換キャンセル、かなに戻る */
 	jbsr	call_c_conv
@@ -2192,11 +2475,9 @@ L_ent_partial:
 	move.w	%d1,edit_len.l
 L_ent_out:
 	bsr.w	draw_sysline
-	lea.l	out_buf.l,%a0
-	move.b	(%a0)+,%d0
+	jbsr	retq_push_out
+	jbsr	retq_pop
 	jbsr	return_input_byte
-	move.l	%a0,out_ptr.l
-	subq.w	#1,out_len.l
 	clr.w	%d0
 	jmp	intr_exit.l
 L_ent_input:
@@ -2227,11 +2508,9 @@ L_ent_flush:
 	clr.b	rom_buf.l
 	clr.b	pending_flag.l	/* gas25 */
 	bsr.w	draw_sysline
-	lea.l	out_buf.l,%a0
-	move.b	(%a0)+,%d0
+	jbsr	retq_push_out
+	jbsr	retq_pop
 	jbsr	return_input_byte
-	move.l	%a0,out_ptr.l
-	subq.w	#1,out_len.l
 	clr.w	%d0
 	jmp	intr_exit.l	/* 常駐部へ戻る: PC16分岐不可 */
 
@@ -2270,6 +2549,9 @@ on_bs_key:	/* BS/DEL: 入力があればFEP内削除、空ならアプリへ透�
 	jeq	L_bs_pass	/* 空: アプリへ渡す */
 	jbsr	bs_delete_last
 	bra.w	fep_input_loop
+L_del_at:
+	jbsr	bs_delete_last
+	bra.w	fep_input_loop
 L_bs_rom:
 	subq.w	#1,rom_len.l
 	lea.l	rom_buf.l,%a0
@@ -2283,8 +2565,12 @@ L_bs_pass:
 	move.w	#24,pass_fno.l
 	move.l	%d0,-(%sp)
 	jbsr	queue_pass_def
+	jeq	L_bs_def_ok
 	move.l	(%sp)+,%d0
-	jeq	cmd_input	/* out_len serves the bytes */
+	jra	L_bs_pass_ascii
+L_bs_def_ok:
+	move.l	(%sp)+,%d0
+	jra	cmd_input	/* out_len serves the bytes */
 L_bs_pass_ascii:
 	tst.b	%d0
 	jne	L_bs_pass2
@@ -3569,17 +3855,19 @@ out_len:	.word	0
 pending_byte:	.byte	0
 pending_flag:	.byte	0
 del_entry_kmode:	.long	0	/* 委譲INPUT入口のkmode */
-delq_len:	.word	0	/* 委譲返却取り込みキュー */
-delq_idx:	.word	0
-delq_buf:	.space	256
 pend_def_remain:	.byte	0	/* drain回収した定義展開の残りバイト数 */
 	.balign	2
+kc_entry_kmode:	.long	0
 kc_swallow_no_toggle:	.byte	0	/* hook toggle suppress
 					   during kc_chain_input swallow */
 	.balign	2
 rom_buf:	.space	8
 edit_buf:	.space	256
 out_buf:	.space	256
+/* 0.2: single return queue, 512 words scan/ascii */
+retq_head:	.word	0
+retq_tail:	.word	0
+retq_buf:	.space	1024
 kouho_buf:	.space	128
 kouzoku_buf:	.space	256
 /* 辞書指定オプション /D /U /L の取り込み先 (各128バイト、NUL終端、未指定は空) */
@@ -3657,10 +3945,7 @@ L_init_hook:
 	move.w	#0xff24,%d1
 	jbsr	Hook
 	move.l	%d0,old_ff24.l
-	lea.l	h_keyinp.l,%a0	/* 絶対アドレス: .init_textからPC16で届かない */
-	move.w	#0x0100,%d1	/* IOCS _B_KEYINP */
-	jbsr	Hook
-	move.l	%d0,old_keyinp.l
+	/* _B_KEYINP hook removed: toggle detection is in get_key */
 	jbsr	parse_dic_options
 	jbsr	print_startup_msg	/* 通常時バナー1行、/V時はオプション詳細も */
 	jbsr	print_dic_load	/* /D辞書読み込み (星の伸び、失敗時は理由表示) */
@@ -3799,7 +4084,7 @@ L_psm_print:
 	trap	#15
 L_psm_ret:
 	rts
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP for X68000 version 0.1.1\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP for X68000 version 0.2\r\n"
 	.byte	0
 str_opt_d:	.ascii	" /D="
 	.byte	0

@@ -1,6 +1,6 @@
 # MoFEP (formerly myfep) build - single-source form (from gas41).
 #
-#   make            -> mofep.sys (X-format device driver)
+#   make            -> mofepa.sys (X-format device driver)
 #   make test       -> host test suite in tests/
 #   make clean
 #
@@ -17,14 +17,14 @@
 #     part of this build at all.  The .dic file is loaded at run
 #     time with /D; see the documentation for how to obtain it.
 #
-# The gcc driver invokes ld.x, which links an ELF (mofep.sys.elf,
+# The gcc driver invokes ld.x, which links an ELF (mofepa.sys.elf,
 # kept for objdump/nm inspection) and converts it to X format with
 # elf2x68k.py, generating the relocation table.  PATH must contain
 # the elf2x68k bin directory so ld.x can find m68k-xelf-ld.bfd.
 
-ELF2X68K ?=
-CC       := m68k-xelf-gcc
-#export PATH := $(ELF2X68K)/bin:$(PATH)
+ELF2X68K ?= $(HOME)/workspace/elf2x68k/m68k-xelf
+CC       := $(ELF2X68K)/bin/m68k-xelf-gcc
+export PATH := $(ELF2X68K)/bin:$(PATH)
 
 # libanthy project location.  Default is the sibling checkout
 # ../libanthy-x68k (three-project layout).  When libanthy is
@@ -53,9 +53,9 @@ SRCS := mofep.S mofep_dic.c mofep_anthy.c mofep_conv.c \
         mofep_keybind.c mofep_shim.c mofep_runtime.c anthy_bridge.c
 HDRS := mofep.h anthy_bridge.h
 
-all: mofep.sys
+all: mofepa.sys
 
-mofep.sys: $(SRCS) $(HDRS) mofep.ld $(LIBANTHY)
+mofepa.sys: $(SRCS) $(HDRS) mofep.ld $(LIBANTHY)
 	$(CC) $(CFLAGS) $(CFLAGS_C) -I$(ANTHY_INC) \
 		$(LDFLAGS) $(SRCS) $(LIBANTHY) -lm -lgcc -o $@
 	ls -l $@
@@ -65,7 +65,7 @@ test:
 	$(MAKE) -C tests test ANTHY_DIR=$(abspath $(ANTHY_DIR))
 
 clean:
-	rm -f mofep.sys mofep.sys.elf
+	rm -f mofepa.sys mofepa.sys.elf
 	$(MAKE) -C tests clean
 
 .PHONY: all test clean
