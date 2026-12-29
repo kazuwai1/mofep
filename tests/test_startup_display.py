@@ -6,11 +6,12 @@ IOCS calls), so they cannot be exercised by the host suite.
 This checks the source-level contract instead
 (docs/release_plan.md section 3):
 
-  normal : blank line + one-line English banner +
-           " DIC load *** DONE" (DONE only on successful
-           load), no option paths, no KEYBIND/ANTHY details
-  /V     : banner + option paths, " DONE DIC=<size> bytes",
-           KEYBIND counts, ANTHY test line (former display)
+  normal : blank line + one-line English banner (MoFEP/A or
+           MoFEP/C) + dictionary line (" DIC load *** DONE"
+           Anthy / " DIC open DONE (page cache)" Canna; DONE
+           only on success), no option paths or role lines
+  /V     : banner + Engine/Dictionary/Keybind/User dictionary/
+           Learning/Test/Arena role lines (proposal v3)
   always : dictionary-load failure (never with DONE),
            KEYBIND open error and invalid-line count,
            libanthy init failure
@@ -52,28 +53,36 @@ gas = read("mofep.S")
 dic = read("mofep_dic.c")
 keybind = read("mofep_keybind.c")
 anthy = read("mofep_anthy.c")
+rk = read("mofep_rk.c")
+dic_rk = read("mofep_dic_rk.c")
 header = read("mofep.h")
 
 # Banner: one leading blank line, then the exact one-line
 # English form; version in sync with header.
 contains(
     gas,
-    '"\\r\\nJapanese Front-End Processor MoFEP for X68000 version 0.2.1\\r\\n"',
-    "banner with leading newline",
+    '"\\r\\nJapanese Front-End Processor MoFEP/A for X68000 version 0.3\\r\\n"',
+    "anthy banner with leading newline",
 )
-contains(header, '#define MOFEP_VERSION "0.2.1"', "version")
+contains(
+    gas,
+    '"\\r\\nJapanese Front-End Processor MoFEP/C for X68000 version 0.3\\r\\n"',
+    "canna banner with leading newline",
+)
+contains(
+    gas,
+    '"\\r\\nJapanese Front-End Processor MoFEP/S for X68000 version 0.3\\r\\n"',
+    "sj3 banner with leading newline",
+)
+contains(header, '#define MOFEP_VERSION "0.3"', "version")
 not_contains(gas, "MYFEP_ANTHY", "old debug banner")
 
-# /V parsing sets the shared flag; option paths print only under /V.
+# /V parsing sets the shared flag; role lines print only under
+# /V (from the C startup stages, not as raw option paths).
 contains(gas, "mofep_verbose:", "verbose storage")
 contains(gas, "move.l\t#1,mofep_verbose.l", "/V sets flag")
-check(
-    re.search(r"tst\.l\tmofep_verbose\.l\s*\n\s*jeq\tL_psm_done", gas)
-    is not None,
-    "option paths gated by /V",
-)
-for opt in ('" /D="', '" /U="', '" /L="', '" /E="', '" /V\\r\\n"'):
-    contains(gas, opt, f"verbose option string {opt}")
+for opt in ('" /D="', '" /U="', '" /L="', '" /E="'):
+    not_contains(gas, opt, f"raw option string {opt} retired")
 
 # Dictionary: stars always; " DONE" appended after the stars
 # only on the success path (before the /V size), never on the
@@ -83,9 +92,11 @@ contains(dic, 'iocs_print("*");', "dic stars")
 contains(dic, 'p = append_str(p, " DONE");', "dic DONE on success")
 check(
     dic.index('p = append_str(p, " DONE");')
-    < dic.index('p = append_str(p, " DIC=");'),
+    < dic.index("append_long_comma(p, size)"),
     "dic DONE before /V size",
 )
+contains(dic, '" Engine: Anthy (libanthy)\\r\\n"', "anthy Engine line")
+contains(dic, '" Dictionary: none"', "anthy Dictionary none line")
 check(
     dic.index("if (done != size)") < dic.index('p = append_str(p, " DONE");'),
     "dic DONE only after full read",
@@ -104,13 +115,18 @@ contains(
     "keybind counts gated by /V or invalid",
 )
 contains(keybind, '" KEYBIND: open error ("', "keybind open error shown")
+contains(keybind, '" Keybind: built-in default\\r\\n"', "keybind default line")
+contains(keybind, '" Keybind: "', "keybind role line")
 
 # libanthy: test conversion/line only under /V; failures shown;
 # no-dictionary skipped line is /V-only (load failure already shown).
-contains(anthy, "const char *c_anthy_init(const char *user_path,", "anthy init entry")
+contains(anthy, "const char *c_engine_init(const char *user_path,", "anthy init entry")
 not_contains(anthy, "c_anthy_test", "old anthy test entry")
 contains(anthy, "if (!mofep_verbose) {", "anthy test gated by /V")
-contains(anthy, '" ANTHY test: "', "anthy verbose test line")
+contains(anthy, '" Test: "', "verbose test line")
+contains(anthy, '" Arena: size="', "arena line")
+contains(anthy, '" Learning: memory only (not saved)\\r\\n"',
+         "anthy learning-unspecified line")
 contains(anthy, '" ANTHY: anthy_init failed"', "anthy init failure shown")
 contains(
     anthy,
@@ -118,9 +134,20 @@ contains(
     "anthy context failure shown",
 )
 check(
-    anthy.index("anthy_ready = 1;") < anthy.index("if (!mofep_verbose)"),
-    "anthy_ready set before verbose test gate",
+    anthy.index("engine_ready = 1;") < anthy.index("if (!mofep_verbose)"),
+    "engine_ready set before verbose test gate",
 )
+
+# libRK/Canna: page-cache DIC line, lazy user/learning lines,
+# learning-unspecified means disabled, Test/Arena role lines.
+contains(dic_rk, '" Engine: Canna (libRK)\\r\\n"', "canna Engine line")
+contains(dic_rk, '" DIC open DONE (page cache)\\r\\n"', "canna DIC line")
+contains(rk, '" (lazy open, not created if missing)\\r\\n"',
+         "canna lazy not-created line")
+contains(rk, '" Learning: none (learning disabled)\\r\\n"',
+         "canna learning-unspecified line")
+contains(rk, '" Test: "', "canna verbose test line")
+contains(rk, '" Arena: size="', "canna arena line")
 
 print(
     f"test_startup_display: {checks} checks, "

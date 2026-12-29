@@ -10,3 +10,6 @@ tests/build/
 # Editor / OS noise
 *~
 .DS_Store
+rk-obj/
+tests-rk/*.x
+tests-rk/*.elf

@@ -186,7 +186,7 @@ static int conv_start(const char *edit)
 	int i;
 
 	conv_list = 0;
-	if (!anthy_ready || !myfep_ac || !edit[0])
+	if (!engine_ready || !myfep_ac || !edit[0])
 		return 0;
 	/* gas23 guard: arena bump usage grows roughly 6KB per kana
 	 * (32 kana ~247KB, 64 kana ~400KB measured in run68x harness);

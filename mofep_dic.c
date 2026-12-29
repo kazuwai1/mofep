@@ -86,7 +86,7 @@ void *dic_buf;
 long dic_size;
 void *dic_resident_end;
 
-static char dic_msg_buf[256];
+static char dic_msg_buf[512];
 static const char *dic_fail_path;
 
 /* --- DOS calls (Human68k, doscall.mac) --- */
@@ -182,6 +182,29 @@ static char *append_long(char *p, long v)
 		*p++ = digits[--n];
 	return p;
 }
+/* append_long with thousands separators (banner proposal v3) */
+static char *append_long_comma(char *p, long v)
+{
+	char digits[12];
+	int n = 0, i;
+	if (v < 0) {
+		*p++ = '-';
+		v = -v;
+	}
+	if (v == 0)
+		digits[n++] = '0';
+	while (v > 0) {
+		digits[n++] = (char)('0' + (v % 10));
+		v /= 10;
+	}
+	for (i = n - 1; i >= 0; i--) {
+		*p++ = digits[i];
+		if (i > 0 && i % 3 == 0)
+			*p++ = ',';
+	}
+	return p;
+}
+
 
 
 /* --- load progress (gas33: one line, '*' per 64KB) --- */
@@ -248,6 +271,22 @@ const char *c_load_dic(const char *path, unsigned char *area,
 	dic_progress = 0;
 	(void)drv_base;	/* was S0 overlap check; settled in gas10 */
 
+	if (mofep_verbose) {
+		/* banner proposal v3: Engine/Dictionary role lines
+		 * before the DIC load line */
+		char *q = dic_msg_buf;
+		q = append_str(q, " Engine: Anthy (libanthy)\r\n");
+		if (path && path[0]) {
+			q = append_str(q, " Dictionary: ");
+			q = append_str(q, path);
+			q = append_str(q, "\r\n");
+		} else
+			q = append_str(q, " Dictionary: none"
+				       " (romaji conversion only)\r\n");
+		*q = '\0';
+		iocs_print(dic_msg_buf);
+	}
+
 	if (!path || !path[0])
 		return dic_fail("no /D option", 0, 0);
 
@@ -297,9 +336,9 @@ const char *c_load_dic(const char *path, unsigned char *area,
 	dic_progress = 0;
 	p = append_str(p, " DONE");
 	if (mofep_verbose) {
-		p = append_str(p, " DIC=");
-		p = append_long(p, size);
-		p = append_str(p, " bytes");
+		p = append_str(p, " (");
+		p = append_long_comma(p, size);
+		p = append_str(p, " bytes)");
 	}
 	p = append_str(p, "\r\n");
 	*p = '\0';

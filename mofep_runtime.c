@@ -11,6 +11,14 @@
 
 typedef unsigned int size_t;
 
+/* libRK build: nonzero while the /U user dictionary or /L
+ * learning file could not be
+ * opened at first use (lazy mount, mofep_rk.c).  draw_sysline in
+ * mofep.S appends an error note while this is set.  Always 0 in
+ * the libanthy build. */
+long rk_user_dic_error;
+long rk_learn_dic_error;
+
 void *memcpy(void *dst, const void *src, size_t n)
 {
 	unsigned char *d = (unsigned char *)dst;

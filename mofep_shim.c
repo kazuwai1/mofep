@@ -4,7 +4,7 @@
  * newlib headers; instead of linking newlib (stdio/malloc need syscall
  * layer, _sbrk etc.), provide exactly the symbols it references:
  *   - malloc/calloc/realloc/free: arena allocator.  The arena is set
- *     up by c_anthy_init() right after the dictionary buffer and is
+ *     up by c_engine_init() right after the dictionary buffer and is
  *     kept resident via the resident-end declaration (cmd_init cannot
  *     use DOS _MALLOC: gas6-9 lesson).  No DOS calls during conversion.
  *   - string/memory functions, qsort/bsearch, atoi
@@ -55,9 +55,22 @@ static int class_of(size_t n){
  for(unsigned i=6;i<NCLASS;i++)if(n<=classes[i])return i;
  return -1;
 }
+#ifdef MOFEP_RK_TEST
+/* Emergency arena for allocations before shim_arena_init()
+ * (crt0 argv handling in the run68 wrapper test).  Not compiled
+ * into the driver: nothing may allocate before c_engine_init()
+ * there, and the buffer would only waste resident memory. */
+static unsigned char emergency_arena[32768];
+#endif
 void *malloc(size_t n){
  struct blk *b; int ci;
- if(!arena_base){arena_alloc_fail++;return NULL;}
+ if(!arena_base){
+#ifdef MOFEP_RK_TEST
+   shim_arena_init(emergency_arena, sizeof emergency_arena);
+#else
+   arena_alloc_fail++; return NULL;
+#endif
+ }
  if(n==0)n=8;
  ci=class_of(n);
  if(ci>=0){
@@ -569,6 +582,11 @@ int sscanf(const char *str, const char *fmt, ...)
 	return assigned;
 }
 
+/* In the libRK build (MOFEP_ENGINE_RK) the file layer is
+ * implemented in mofep_shim_rk.c (virtual ddhome tree over
+ * DOS calls); the DOS-backed implementation below is for
+ * the libanthy build (/U scan, /L record). */
+#ifndef MOFEP_ENGINE_RK
 /* ---------- file IO (DOS-backed, for /U and /L) ---------- */
 /* Minimal FILE: newlib's feof()/ferror() macros read the short
  * _flags at offset 12 (__SEOF=0x20, __SERR=0x40) and _file at
@@ -929,6 +947,23 @@ long time(long *t)
 		*t = 0;
 	return 0;
 }
+#else /* MOFEP_ENGINE_RK: debug output discarded */
+int vfprintf(void *fp, const char *fmt, va_list ap)
+{
+	(void)fp; (void)fmt; (void)ap;
+	return 0;
+}
+int fprintf(void *fp, const char *fmt, ...)
+{
+	(void)fp; (void)fmt;
+	return 0;
+}
+int fputc(int c, void *fp)
+{
+	(void)fp;
+	return c;
+}
+#endif /* !MOFEP_ENGINE_RK */
 void abort(void)
 {
 	shim_abort_count++;

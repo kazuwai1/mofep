@@ -1,18 +1,30 @@
 # MoFEP
 
 X68000 / Human68k 用の日本語入力フロントエンドプロセッサ（FEP）です。
-ローマ字入力からかなへ変換し、Anthy（libanthy）による漢字変換
-（文節移動・伸縮、候補選択・候補一覧、強制変換）を行います。
-デバイスドライバ（`.sys`）として常駐します。
+ローマ字入力からかなへ変換し、漢字変換（文節移動・伸縮、
+候補選択・候補一覧、強制変換）を行います。デバイスドライバ
+（`.sys`）として常駐します。
+
+変換エンジンはビルド時に選択する3種類があり、生成物も別です。
+
+| 生成物 | エンジン | ビルド |
+|---|---|---|
+| `mofepa.sys`（MoFEP/A） | Anthy（libanthy） | `make` |
+| `mofepc.sys`（MoFEP/C） | Canna（libRK） | `make ENGINE=rk` |
+| `mofeps.sys`（MoFEP/S） | sj3 | `make ENGINE=sj3` |
+
+キー操作・キー定義は3版共通で、辞書の扱いと起動オプションの
+意味はエンジンごとに異なります（各版の節を参照）。
 
 旧称は myfep です（開発中の版は myfep / gasNN と呼ばれていました）。
 
 ## 動作環境
 
 - X68000 シリーズ、Human68k
-- 変換辞書ファイル（下記「辞書について」参照）。辞書は起動時に
-  メモリへ読み込まれて常駐するため、本体・辞書・作業領域
-  （512KB）の分の空きメモリが必要です
+- 変換辞書ファイル（下記「辞書について」参照）。Anthy版は辞書を
+  起動時にメモリへ読み込んで常駐するため、本体・辞書・作業領域
+  （512KB）の分の空きメモリが必要です。Canna版・sj3版は辞書を
+  開いて保持し、必要な部分だけをキャッシュします
 - 辞書が読み込めない場合は、ローマ字→かな変換のみで常駐します
 
 ## 組み込み方法
@@ -24,8 +36,12 @@ DEVICE = A:\MOFEPA.SYS /D=A:\ANTHY-1.5M.DIC /E=A:\DEFAULT.ENV
 ```
 
 パスは環境に合わせて読み替えてください。組み込み時は空行に続いて
-バナー1行と辞書ロードの進捗（`*` の伸び、完了時に `DONE`）が
-表示されます。初期状態は FEP OFF です。
+バナー1行（`Japanese Front-End Processor MoFEP/A for X68000
+version x.x.x` の形式で、エンジンにより MoFEP/A・MoFEP/C・
+MoFEP/S）と辞書の状態1行が表示されます。Anthy版は辞書ロードの
+進捗（`*` の伸び、完了時に `DONE` と辞書サイズ）、Canna版は
+`DIC open DONE (page cache)`、sj3版は
+`DIC open DONE (segment cache)` です。初期状態は FEP OFF です。
 
 ### 起動オプション
 
@@ -33,7 +49,7 @@ DEVICE = A:\MOFEPA.SYS /D=A:\ANTHY-1.5M.DIC /E=A:\DEFAULT.ENV
 |---|---|
 | `/D=<path>` | 変換辞書ファイルのパス |
 | `/E=<path>` | キー定義ファイルのパス（省略時は組み込みデフォルト） |
-| `/V` | 起動時の詳細表示（オプション指定、辞書サイズ、キー定義の適用数、Anthy テスト行）。通常はバナーと辞書ロード表示のみ。失敗時の表示は `/V` の有無によらず出ます |
+| `/V` | 起動時の詳細表示（エンジン、辞書、キー定義、ユーザー辞書、学習、テスト変換、メモリ内訳）。通常はバナーと辞書の状態表示のみ。失敗時の表示は `/V` の有無によらず出ます。テスト変換は `/U`・`/L` の遅延オープンを起こしません（3版とも抑制済み） |
 | `/U=<path>` | ユーザー辞書ファイルのパス（参照のみ。FEP上からの登録は未対応） |
 | `/L=<path>` | 学習記録ファイルのパス（候補順の学習を再起動後も保持） |
 
@@ -45,13 +61,16 @@ DEVICE = A:\MOFEPA.SYS /D=A:\ANTHY-1.5M.DIC /E=A:\DEFAULT.ENV
 DEVICE = A:\MOFEPA.SYS /D=A:\ANTHY-1.5M.DIC /E=A:\DEFAULT.ENV /U=A:\USERDIC.TXT /L=A:\LEARN.DAT
 ```
 
-### ユーザー辞書（`/U`）
+### Anthy版ユーザー辞書（`/U`）
 
-テキスト形式のユーザー辞書を参照できます。形式はUTF-8で1行1語、
+Anthy版（`mofepa.sys`）では、テキスト形式のユーザー辞書を
+参照できます。形式はUTF-8で1行1語、
 `よみ #T35*頻度 表記` です（頻度は省略可）。行は「よみ」の
 UTF-8バイト順にソートし、最終行にも改行を付けてください。
-改行はLF／CRLFのどちらでも構いません。サンプルの
-`userdic.txt` を同梱しています。ファイルが無い／読めない場合は
+改行はLF／CRLFのどちらでも構いません。同梱の
+`userdic.txt` は、このAnthy版向けユーザー辞書のサンプルです。
+Canna版の `.ctd` 形式やsj3版のユーザー辞書形式とは異なるため、
+そちらでは使えません。ファイルが無い／読めない場合は
 ユーザー辞書なしで変換を続けます。FEP上からの単語登録は
 まだできません。
 
@@ -68,11 +87,13 @@ journalです。ファイルが無ければ確定時にjournalが新規作成
 
 ## 辞書について
 
-辞書ファイル（`.dic`）は本プロジェクトには含まれません。
+変換用メイン辞書ファイル（`.dic`）は本プロジェクトには含まれません。
 辞書生成プロジェクト anthy-dic-x68k
 （https://github.com/kazuwai1/anthy-dic-x68k 、alt-cannadic から生成）で
 配布される辞書を取得し、`/D` でそのパスを指定してください。
 辞書はバイナリに埋め込まず外部ファイルとして読み込む方式です。
+なお、同梱の `userdic.txt` はメイン辞書ではなく、Anthy版の
+`/U` で参照するユーザー辞書サンプルです。
 
 ## キー操作（デフォルト）
 
@@ -131,26 +152,37 @@ F6〜F9 など）を同梱しています。設計の詳細は
   カーソルを戻しての挿入・削除はできません）
 - ユーザー辞書への単語登録はFEP上からはできません
   （テキストファイルを直接編集してください）
+- 既知の不具合として、sj3版では文節区切りの変更が学習結果へ
+  反映されない場合があります。修正は次版で行う予定です
 
 ## ビルド方法
 
-ビルドには elf2x68k（m68k-xelf-gcc）と、別プロジェクトの
-libanthy（X68000 向けビルド済み `libanthy.a`）が必要です。
-libanthy は兄弟ディレクトリ `../libanthy-x68k` にある前提が
-デフォルトです。git submodule として本プロジェクト内に
-`libanthy/` を配置する場合は上書きしてください。
+ビルドには elf2x68k（m68k-xelf-gcc）が必要です。`m68k-xelf-gcc`
+が PATH にある前提がデフォルトで、特定の配置を使う場合は
+`ELF2X68K=/path/to/m68k-xelf` で指定してください（sj3版の
+サブmakeへも伝搬します）。
+
+エンジンライブラリは git submodule です。`git clone --recursive`
+で `libanthy/`・`canna-librk-x68k/`・`sj3-x68k/` が揃います。
 
 ```sh
-make                            # ../libanthy-x68k を使う
-make ANTHY_DIR=libanthy         # submodule 配置の場合
+make ANTHY_DIR=libanthy         # mofepa.sys（Anthy版）
+make ENGINE=rk                  # mofepc.sys（Canna版）
+make ENGINE=sj3                 # mofeps.sys（sj3版）
 make test                       # ホスト側テストスイート
 make test DIC=/path/to/anthy-1.5m.dic   # 辞書の場所を指定
 ```
 
-`ANTHY_INC`（公開ヘッダの場所、デフォルト
-`$(ANTHY_DIR)/anthy-src`）と `LIBANTHY`（アーカイブのパス）も
-個別に上書きできます。テストの詳細は `tests/README.md` を
-参照してください。
+Anthy版は libanthy のドライバ用アーカイブ
+（`libanthy/x68k-obj-driver/libanthy.a`、`libanthy/build-driver.sh`
+で生成）が必要です。`ANTHY_DIR` のデフォルトは兄弟ディレクトリ
+`../libanthy-x68k` で、submodule 配置では上記のように上書きして
+ください。`ANTHY_INC`（公開ヘッダの場所）と `LIBANTHY`
+（アーカイブのパス）も個別に上書きできます。Canna版は
+`RK_DIR`（デフォルト `canna-librk-x68k`）、sj3版は `SJ3_DIR`
+（デフォルト `sj3-x68k`）で配置を変更できます。clean なしで
+3エンジンを交互にビルドしても生成物は混ざりません。テストの
+詳細は `tests/README.md` を参照してください。
 
 ## 変更履歴
 
@@ -168,5 +200,56 @@ MoFEP 本体（このプロジェクトのソース）は MIT License です。
 オブジェクトの提供、改変・リバースエンジニアリングを制限する
 追加条件を付けないこと等）が付きます。条文は `licenses/`
 （`LGPL-3.0.txt` / `GPL-3.0.txt`）に同梱しています。
-辞書ファイルは別プロジェクトの成果物で、そのライセンスに
-従います。
+Canna版（`mofepc.sys`）の libRK と基本辞書、sj3版
+（`mofeps.sys`）の sj3 コア・辞書のライセンスは各 submodule の
+`licenses/` を参照してください。辞書ファイルは別プロジェクトの
+成果物で、そのライセンスに従います。
+
+## Canna版 (MoFEP/C)
+
+`make ENGINE=rk` で `mofepc.sys` を生成します。変換エンジンは
+Canna の libRK（https://github.com/kazuwai1/canna-librk-x68k、
+git submodule `canna-librk-x68k/`、別配置なら `RK_DIR` で指定）
+です。
+
+メイン辞書 `/D`（合体 `.cbd` 可）は組み込み時に開いて保持し、
+単語ページは変換時に読み込んでキャッシュします。ユーザー辞書
+`/U`（`.ctd`）と学習・頻度ファイル `/L`（`.cld`）は組み込み時に
+パスだけを記憶し、初回変換時に遅延オープンします（ドライブ名
+変更後の絶対パスで指定してください）。どちらも無ければ自動作成
+せず、失敗時は FEP 領域にエラー表示が出て変換ごとに再試行
+します（ファイルを後から用意すれば再起動なしで回復します）。
+`/L` 未指定時は学習無効で、初期頻度も無いため候補順が劣化
+します。アリーナ容量は `/M=<KB>` で指定でき（既定
+1,126,400 バイト、上限 10MB）、上限超過は丸めず組み込み失敗
+（ローマ字変換のみで常駐）になります。
+
+```
+DEVICE = A:\MOFEPC.SYS /D=A:\CANNA.CBD /U=C:\USER.CTD /L=C:\LEARN.CLD /E=A:\DEFAULT.ENV /V
+```
+
+辞書データは canna-librk-x68k の `dic/` に同梱されています
+（`CANNA.CBD` / `LEARN.CLD` / `USER.CTD`）。
+
+## sj3版 (MoFEP/S)
+
+`make ENGINE=sj3` で `mofeps.sys` を生成します。変換エンジンは
+sj3 for x68k（https://github.com/kazuwai1/sj3-x68k、git submodule
+`sj3-x68k/`、別配置なら `SJ3_DIR` で指定）の `libsj3anthy.a` です。
+
+メイン辞書（sj3形式、例 `sj3main.dic`）はメモリに読み込まず、
+組み込み時にオープンして保持し、2KBセグメント単位で必要時に
+読み込んでキャッシュします。ユーザー辞書 `/U`（例 `private.dic`）と
+学習ファイル `/L`（例 `study.dat`）は組み込み時にはパスだけを
+記憶し、初回変換時に遅延オープンします（ドライブ名変更後の
+絶対パスで指定してください）。無ければ自動作成します。
+`/L` 未指定時は学習無効です。
+
+```
+DEVICE = A:\MOFEPS.SYS /D=A:\SJ3MAIN.DIC /U=A:\PRIVATE.DIC /L=A:\STUDY.DAT /E=A:\MOFEP_DEFAULT.ENV /V
+```
+
+常駐量はドライバ本体に加え、作業領域約75KB＋セグメント
+キャッシュ24KB＋アリーナ16KBです。sj3コアと辞書のライセンスは
+sj3-x68k の `licenses/SJ3-COPYRIGHT`（SonyのMIT形式）を
+参照してください。

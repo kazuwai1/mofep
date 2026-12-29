@@ -26,7 +26,7 @@
 /* Release version (0.1 start, decided 2026-12-22).  The GAS
  * startup banner in mofep.S spells the same version out in its
  * string (it cannot include this header); keep the two in sync. */
-#define MOFEP_VERSION "0.2.1"
+#define MOFEP_VERSION "0.3"
 
 /* ---- key-definition function ids (mofep_keybind.c) ---- */
 #define KB_NFUNC 19
@@ -111,13 +111,19 @@ enum {
  * are 256 bytes each in mofep.S (255 chars + NUL).  Keep in sync. */
 #define EDIT_MAX 255
 #define MAX_SEG 64	/* max conversion segments (mofep_conv.c) */
+#ifdef MOFEP_ENGINE_SJ3
+#define ARENA_SIZE (16L * 1024) /* sj3 core malloc arena (mofep_sj3.c) */
+#else
 #define ARENA_SIZE (512L * 1024) /* libanthy malloc arena (mofep_anthy.c) */
+#endif
 
 /* ---- shared state ---- */
 extern int conv_active;	/* converting state; read/cleared from GAS */
 extern int conv_list;	/* candidate-list substate; read from GAS */
 extern int conv_edit_len; /* remaining edit length after commit-first */
-extern int anthy_ready;	/* libanthy initialised (mofep_anthy.c) */
+extern int engine_ready;	/* engine initialised (mofep_anthy.c / mofep_rk.c) */
+extern long rk_user_dic_error;	/* /U lazy-mount failure (libRK) */
+extern long rk_learn_dic_error;	/* /L lazy-open failure (libRK) */
 /* anthy_context_t myfep_ac is declared in mofep_anthy.c /
  * mofep_conv.c after <anthy/anthy.h>, to keep libanthy types out
  * of this header (see boundary note above). */
@@ -136,9 +142,9 @@ extern int mofep_verbose;	/* /V startup detail; set by mofep.S
 /* ---- C entry points called from mofep.S (dedicated C stack) ---- */
 const char *c_load_dic(const char *path, unsigned char *area,
 		       const void *drv_base);
-const char *c_anthy_init(const char *user_path,
+const char *c_engine_init(const char *user_path,
 			 const char *learn_path);
-			/* libanthy init; /U /L paths (may be empty);
+			/* engine init; /U /L paths (may be empty);
 			 * test line only under /V */
 const char *c_load_keybind(const char *path);
 int c_kb_match(int key, int sftsns, int state);

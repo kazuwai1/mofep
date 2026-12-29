@@ -1,3 +1,9 @@
 [submodule "libanthy"]
 	path = libanthy
 	url = https://github.com/kazuwai1/libanthy-x68k.git
+[submodule "canna-librk-x68k"]
+	path = canna-librk-x68k
+	url = https://github.com/kazuwai1/canna-librk-x68k.git
+[submodule "sj3-x68k"]
+	path = sj3-x68k
+	url = https://github.com/kazuwai1/sj3-x68k.git

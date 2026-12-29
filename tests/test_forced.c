@@ -43,7 +43,7 @@ int c_conv_action(int action, char *edit, char *out);
 
 /* ---- stubs: input-state actions must not reach libanthy ---- */
 anthy_context_t myfep_ac = 0;
-int anthy_ready = 0;
+int engine_ready = 0;
 static int stub_calls;
 
 static void stub_hit(const char *name)

@@ -985,7 +985,7 @@ kc_conv_start:
 	moveq.l	#0x20,%d0
 	jra	kc_return
 kc_conv_try:
-	tst.l	anthy_ready.l
+	tst.l	engine_ready.l
 	jeq	kc_conv_legacy
 	jbsr	flush_rom_to_edit
 	moveq.l	#0,%d0	/* 変換開始 */
@@ -2567,7 +2567,7 @@ L_cnv_start:
 	clr.w	%d0
 	jmp	intr_exit.l
 L_cnv_try:
-	tst.l	anthy_ready.l
+	tst.l	engine_ready.l
 	jeq	L_cnv_legacy
 	jbsr	flush_rom_to_edit
 	moveq.l	#0,%d0	/* 変換開始 */
@@ -2810,6 +2810,16 @@ draw_sysline_input:
 	jbsr	L_copy_zstr
 	lea.l	rom_buf.l,%a0
 	jbsr	L_copy_zstr
+	tst.l	rk_learn_dic_error.l	/* /L lazy-open failure note */
+	jeq	L_draw_no_lderr
+	lea.l	str_learn_dic_err(%pc),%a0
+	jbsr	L_copy_zstr
+L_draw_no_lderr:
+	tst.l	rk_user_dic_error.l	/* /U lazy-mount failure note */
+	jeq	L_draw_no_uderr
+	lea.l	str_user_dic_err(%pc),%a0
+	jbsr	L_copy_zstr
+L_draw_no_uderr:
 	move.l	%a1,%d0
 	lea.l	sys_disp_buf.l,%a0
 	sub.l	%a0,%d0
@@ -3267,6 +3277,18 @@ str_mode_hira:
 	.byte	'[',0x82,0xa0
 	.ascii	"] "
 	.byte	0	/* "[あ] " */
+str_learn_dic_err:
+	.ascii	" ["
+	.byte	0x8a,0x77,0x8f,0x4b,0x8e,0xab,0x8f,0x91
+	.byte	0x83,0x47,0x83,0x89,0x81,0x5b
+	.ascii	"]"
+	.byte	0	/* " [学習辞書エラー]" */
+str_user_dic_err:
+	.ascii	" ["
+	.byte	0x83,0x86,0x81,0x5b,0x83,0x55,0x8e,0xab,0x8f,0x91
+	.byte	0x83,0x47,0x83,0x89,0x81,0x5b
+	.ascii	"]"
+	.byte	0	/* " [ユーザ辞書エラー]" */
 
 	.balign	2
 /* 半角記号 ($20..$7E) -> 全角Shift_JIS 変換テーブル (95ワード) */
@@ -3912,9 +3934,14 @@ retq_buf:	.space	1024
 kouho_buf:	.space	128
 kouzoku_buf:	.space	256
 /* 辞書指定オプション /D /U /L の取り込み先 (各128バイト、NUL終端、未指定は空) */
+	.globl	dic_path
 dic_path:	.space	128	/* /D システム辞書 */
+	.globl	user_path
 user_path:	.space	128	/* /U 個人辞書 */
+	.globl	learn_path
 learn_path:	.space	128	/* /L 学習記録 */
+	.globl	arena_kb
+arena_kb:	.long	0	/* /M アリーナ容量 KB (libRK、0=既定値) */
 env_path:	.space	128	/* /E キー定義ファイル (gas32) */
 	.balign	2
 	.globl	mofep_verbose
@@ -4046,6 +4073,8 @@ L_pdo_next:
 	ori.b	#0x20,%d0	/* 小文字化 */
 	cmpi.b	#'v',%d0
 	jeq	L_pdo_verbose
+	cmpi.b	#'m',%d0
+	jeq	L_pdo_arena
 	lea.l	dic_path.l,%a0
 	cmpi.b	#'d',%d0
 	jeq	L_pdo_copy
@@ -4081,6 +4110,28 @@ L_pdo_skip_arg:			/* この引数の末尾(NULの次)へ */
 L_pdo_verbose:			/* /V: 詳細表示フラグを立てて引数を飛ばす */
 	move.l	#1,mofep_verbose.l
 	jra	L_pdo_skip_arg
+L_pdo_arena:		/* /M=<KB>: アリーナ容量指定 (libRK) */
+	addq.l	#2,%a2		/* "/M" を飛ばす */
+	cmpi.b	#'=',(%a2)
+	jne	L_pdo_arena_num
+	addq.l	#1,%a2
+L_pdo_arena_num:
+	moveq.l	#0,%d1
+L_pdo_arena_loop:
+	move.b	(%a2),%d0
+	subi.b	#'0',%d0
+	cmpi.b	#9,%d0
+	jhi	L_pdo_arena_done
+	cmpi.w	#2000,%d1	/* 暴走防止: 20000KB超は打ち切り */
+	jhi	L_pdo_arena_done
+	mulu.w	#10,%d1
+	ext.w	%d0
+	add.w	%d0,%d1
+	addq.l	#1,%a2
+	jra	L_pdo_arena_loop
+L_pdo_arena_done:
+	move.l	%d1,arena_kb.l
+	jra	L_pdo_skip_arg
 L_pdo_done:
 	movem.l	(%sp)+,%d0-%d2/%a0-%a2
 	rts
@@ -4093,51 +4144,24 @@ print_startup_msg:
 	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	lea.l	str_startup(%pc),%a1
 	jbsr	L_psm_print
-	tst.l	mofep_verbose.l
-	jeq	L_psm_done
-	lea.l	str_opt_d(%pc),%a1
-	lea.l	dic_path.l,%a0
-	jbsr	L_psm_path
-	lea.l	str_opt_u(%pc),%a1
-	lea.l	user_path.l,%a0
-	jbsr	L_psm_path
-	lea.l	str_opt_l(%pc),%a1
-	lea.l	learn_path.l,%a0
-	jbsr	L_psm_path
-	lea.l	str_opt_e(%pc),%a1
-	lea.l	env_path.l,%a0
-	jbsr	L_psm_path
-	lea.l	str_opt_v(%pc),%a1
-	jbsr	L_psm_print
+/* /V detail lines (Engine/Dictionary/Keybind/User dictionary/
+   Learning/Test/Arena, banner proposal v3) are printed by the
+   C startup stages below, in role-name form. */
 L_psm_done:
 	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 	rts
-L_psm_path:			/* a1=ラベル, a0=パス。パスが空なら表示しない */
-	tst.b	(%a0)
-	jeq	L_psm_ret
-	move.l	%a0,-(%sp)	/* IOCSがa0を壊す可能性に備える */
-	jbsr	L_psm_print
-	movea.l	(%sp)+,%a1
-	jbsr	L_psm_print
-	lea.l	str_crlf(%pc),%a1
 L_psm_print:
 	moveq.l	#0x21,%d0	/* IOCS _B_PRINT */
 	trap	#15
 L_psm_ret:
 	rts
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP for X68000 version 0.2.1\r\n"
-	.byte	0
-str_opt_d:	.ascii	" /D="
-	.byte	0
-str_opt_u:	.ascii	" /U="
-	.byte	0
-str_opt_l:	.ascii	" /L="
-	.byte	0
-str_opt_e:	.ascii	" /E="
-	.byte	0
-str_opt_v:	.ascii	" /V\r\n"
-	.byte	0
-str_crlf:	.ascii	"\r\n"
+#ifdef MOFEP_ENGINE_RK
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.3\r\n"
+#elif defined(MOFEP_ENGINE_SJ3)
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.3\r\n"
+#else
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.3\r\n"
+#endif
 	.byte	0
 	.balign	2
 
@@ -4177,17 +4201,17 @@ print_dic_load:
 	movem.l	(%sp)+,%d0-%d7/%a0-%a6
 	rts
 
-/* C関数c_anthy_init(user_path, learn_path)を専用スタックで呼び、
-   戻り文字列を表示。通常成功時は空文字列 (テスト行は/V時のみ)、
-   失敗時は理由行。/U /Lのパスはここで渡すだけで、ファイルは
-   初回変換時に遅延オープンされる。 */
+/* C関数c_engine_init(user_path, learn_path)を専用スタックで呼び、
+   戻り文字列を表示。/U /Lのパスはここで渡すだけで、ファイルは
+   初回変換時に遅延オープンされる。
+   通常成功時は空文字列 (テスト行は/V時のみ)、失敗時は理由行。 */
 print_anthy_init:
 	movem.l	%d0-%d7/%a0-%a6,-(%sp)
 	move.l	%sp,save_sp.l
 	lea.l	c_stack_top.l,%sp
 	pea.l	learn_path.l	/* 引数2: /Lパス文字列 */
 	pea.l	user_path.l	/* 引数1: /Uパス文字列 */
-	jsr	c_anthy_init.l	/* d0 = 状態文字列ポインタ */
+	jsr	c_engine_init.l	/* d0 = 状態文字列ポインタ */
 	addq.l	#8,%sp
 	move.l	%d0,%a1
 	moveq.l	#0x21,%d0	/* IOCS _B_PRINT */

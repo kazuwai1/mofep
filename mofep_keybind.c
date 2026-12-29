@@ -524,7 +524,7 @@ int kb_parse_text(const char *buf, int len, int *invalid)
 /* ---------- file loading at cmd_init (DOS calls) ---------- */
 
 static char kb_file_buf[8192];
-static char kb_msg_buf[160];
+static char kb_msg_buf[320];
 
 static long kb_dos_open(const char *path)
 {
@@ -610,7 +610,7 @@ const char *c_load_keybind(const char *path)
 
 	if (!path || !path[0]) {
 		if (mofep_verbose)
-			p = kb_append_str(p, " KEYBIND: default\r\n");
+			p = kb_append_str(p, " Keybind: built-in default\r\n");
 		*p = '\0';
 		return kb_msg_buf;
 	}
@@ -634,11 +634,13 @@ const char *c_load_keybind(const char *path)
 	kb_dos_close((int)handle);
 	applied = kb_parse_text(kb_file_buf, (int)done, &invalid);
 	if (mofep_verbose || invalid > 0) {
-		p = kb_append_str(p, " KEYBIND: ");
+		p = kb_append_str(p, " Keybind: ");
+		p = kb_append_str(p, path);
+		p = kb_append_str(p, " (");
 		p = kb_append_int(p, applied);
 		p = kb_append_str(p, " applied, ");
 		p = kb_append_int(p, invalid);
-		p = kb_append_str(p, " invalid\r\n");
+		p = kb_append_str(p, " invalid)\r\n");
 	}
 	*p = '\0';
 	return kb_msg_buf;
