@@ -2972,6 +2972,21 @@ knjctrl_probe:
 	movem.l	%d1-%d7/%a0-%a5,-(%sp)
 	move.w	2(%a6),%d6	/* func (下位ワード) */
 	move.l	4(%a6),%d7	/* param */
+#ifdef MOFEP_FP_TRACE
+	/* FP trace (debug build): record entry state/inputs.
+	   c_fp_trace_pre(func, args) on the dedicated C stack;
+	   all registers preserved, dispatch below unchanged. */
+	movem.l	%d0-%d7/%a0-%a6,-(%sp)
+	move.l	%sp,c_call_save_sp.l
+	lea.l	c_stack_top.l,%sp
+	pea.l	4(%a6)
+	move.w	%d6,-(%sp)
+	clr.w	-(%sp)
+	jsr	c_fp_trace_pre.l
+	lea.l	8(%sp),%sp
+	movea.l	c_call_save_sp.l,%sp
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
+#endif
 /* 戻り値 (#1-#12はfpcall.txt通り、他は-1) */
 	cmpi.w	#1,%d6
 	jeq	L_kp_setmode
@@ -2999,6 +3014,27 @@ knjctrl_probe:
 	jeq	L_kp_getlearn
 	cmpi.w	#50,%d6
 	jeq	L_kp_version
+	/* stage 1 FP calls in C (mofep_fp.c): #13-#29, #33-#42,
+	   #51, #54-#56, #62/#63 */
+	cmpi.w	#13,%d6
+	jcs	L_kp_unsupported
+	cmpi.w	#29,%d6
+	jls	L_kp_call_c
+	cmpi.w	#33,%d6
+	jcs	L_kp_unsupported
+	cmpi.w	#42,%d6
+	jls	L_kp_call_c
+	cmpi.w	#51,%d6
+	jeq	L_kp_call_c
+	cmpi.w	#54,%d6
+	jcs	L_kp_unsupported
+	cmpi.w	#56,%d6
+	jls	L_kp_call_c
+	cmpi.w	#62,%d6
+	jeq	L_kp_call_c
+	cmpi.w	#63,%d6
+	jeq	L_kp_call_c
+L_kp_unsupported:
 	moveq.l	#-1,%d0
 	jra	L_kp_exit
 L_kp_setmode:
@@ -3073,8 +3109,37 @@ L_kp_badmode:
 	moveq.l	#2,%d0
 	jra	L_kp_exit
 L_kp_version:
-	move.l	#0x0302,%d0
+	move.l	#302,%d0	/* ASK68K実測: version 3.02は十進302 */
+	jra	L_kp_exit
+L_kp_call_c:
+	/* c_fp_dispatch(func, args) on the dedicated C stack.
+	   a6 = argument stack head; first FP argument is 4(a6).
+	   KNJCTRL path must not call CONCTRL; the C layer does
+	   not draw.  Preserve a6 and the handler registers. */
+	movem.l	%d1-%d7/%a0-%a6,-(%sp)
+	move.l	%sp,c_call_save_sp.l
+	lea.l	c_stack_top.l,%sp
+	pea.l	4(%a6)
+	move.w	%d6,-(%sp)
+	clr.w	-(%sp)
+	jsr	c_fp_dispatch.l
+	lea.l	8(%sp),%sp
+	movea.l	c_call_save_sp.l,%sp
+	movem.l	(%sp)+,%d1-%d7/%a0-%a6
 L_kp_exit:
+#ifdef MOFEP_FP_TRACE
+	/* FP trace (debug build): record return value, output
+	   buffers and exit state.  d0 (return value) and all
+	   other registers are preserved across the call. */
+	movem.l	%d0-%d7/%a0-%a6,-(%sp)
+	move.l	%sp,c_call_save_sp.l
+	lea.l	c_stack_top.l,%sp
+	move.l	%d0,-(%sp)
+	jsr	c_fp_trace_post.l
+	addq.l	#4,%sp
+	movea.l	c_call_save_sp.l,%sp
+	movem.l	(%sp)+,%d0-%d7/%a0-%a6
+#endif
 	movem.l	(%sp)+,%d1-%d7/%a0-%a5
 	rts
 
@@ -3133,12 +3198,16 @@ str_knj:
 	.balign	2
 knj_count:
 	.word	0
+#ifdef MOFEP_FP_TRACE
+	.globl	knj_mode	/* FP trace state snapshot */
+#endif
 knj_mode:
 	.long	1	/* #2で返す変換モード (1-3、OFF時も保持) */
 knj_flash:
 	.long	0
+	.globl	knj_fixed
 knj_fixed:
-	.long	1	/* 0:固定 1:固定解除 */
+	.long	1	/* ASK実測: 1=キーボードトグル可・エンジンAPI不可、0=エンジンAPI可 */
 knj_jis:
 	.long	0
 knj_learn:
@@ -3908,6 +3977,9 @@ romaji_table:
 	.long	0,0	/* 終端マーカー (必須) */
 
 	.balign	2
+#ifdef MOFEP_FP_TRACE
+	.globl	work_kmode	/* FP trace state snapshot */
+#endif
 work_kmode:	.long	0	/* 初期状態はFEP OFF(透過) */
 work_imode:	.long	7	/* bit2:全角(1), bit1:平仮名(1), bit0:ローマ字(1) */
 out_ptr:	.long	out_buf
@@ -4155,12 +4227,18 @@ L_psm_print:
 	trap	#15
 L_psm_ret:
 	rts
-#ifdef MOFEP_ENGINE_RK
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.3\r\n"
+#if defined(MOFEP_FP_TRACE) && defined(MOFEP_ENGINE_RK)
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.4+fpdebug\r\n"
+#elif defined(MOFEP_FP_TRACE) && defined(MOFEP_ENGINE_SJ3)
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.4+fpdebug\r\n"
+#elif defined(MOFEP_FP_TRACE)
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.4+fpdebug\r\n"
+#elif defined(MOFEP_ENGINE_RK)
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.4\r\n"
 #elif defined(MOFEP_ENGINE_SJ3)
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.3\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.4\r\n"
 #else
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.3\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.4\r\n"
 #endif
 	.byte	0
 	.balign	2

@@ -83,6 +83,7 @@
  *  20 list DOWN   next BLOCK (page)
  */
 #include "mofep.h"
+#include "mofep_fp.h"
 #include "mofep_rk.h"	/* ACT_* / EDIT_MAX / MAX_SEG / externs */
 
 
@@ -186,6 +187,9 @@ static int conv_start(const char *edit)
 	int i;
 
 	conv_list = 0;
+	#ifndef CONV_HOST_TEST
+	fp_invalidate_conversion();
+	#endif
 	if (!engine_ready || !edit[0])
 		return 0;
 	/* Length guard kept from the libanthy build: refuse readings
@@ -1315,4 +1319,80 @@ int c_conv_action(int action, char *edit, char *out)
 		return 1;
 	}
 	return 0;
+}
+
+/* ---------- FP engine adapter (mofep_fp.c) ---------- */
+
+static int fp_map_cand(int cand)
+{
+	switch (cand) {
+	case FP_CAND_UNCONVERTED: return RK_CAND_UNCONVERTED;
+	case FP_CAND_HIRAGANA:    return RK_CAND_HIRAGANA;
+	case FP_CAND_KATAKANA:    return RK_CAND_KATAKANA;
+	case FP_CAND_HALFKANA:    return RK_CAND_HALFKANA;
+	default:                  return cand;
+	}
+}
+
+int fp_engine_set_string(const char *sjis_reading)
+{
+	if (!engine_ready || !sjis_reading || !sjis_reading[0] ||
+	    slen(sjis_reading) > 128)
+		return -1;
+	return rk_conv_set_string(sjis_reading);
+}
+
+int fp_engine_nr_segment(void)
+{
+	return engine_ready ? rk_conv_nr_segment() : 0;
+}
+
+int fp_engine_nr_candidate(int seg)
+{
+	return engine_ready ? rk_conv_nr_candidate(seg) : 0;
+}
+
+int fp_engine_seg_len(int seg)
+{
+	return engine_ready ? rk_conv_seg_len(seg) : 0;
+}
+
+int fp_engine_get_segment(int seg, int cand, char *buf, int bufsize)
+{
+	if (!engine_ready || !buf || bufsize <= 0)
+		return -1;
+	return rk_conv_get_segment(seg, fp_map_cand(cand), buf, bufsize);
+}
+
+int fp_engine_resize(int seg, int delta)
+{
+	int before_len, before_nseg;
+	if (!engine_ready)
+		return 0;
+	before_len = rk_conv_seg_len(seg);
+	before_nseg = rk_conv_nr_segment();
+	if (delta < 0 && before_len <= 1)
+		return 0;
+	if (delta > 0 && seg >= before_nseg - 1)
+		return 0;
+	rk_conv_resize(seg, delta);
+	return rk_conv_seg_len(seg) != before_len ||
+	       rk_conv_nr_segment() != before_nseg;
+}
+
+void fp_engine_commit_all(const int *cand, int nseg)
+{
+	static int mapped[MAX_SEG];
+	int i;
+	if (!engine_ready)
+		return;
+	for (i = 0; i < nseg && i < MAX_SEG; i++)
+		mapped[i] = fp_map_cand(cand[i]);
+	rk_conv_commit_all(mapped, nseg);
+}
+
+void fp_engine_cancel(void)
+{
+	if (engine_ready)
+		rk_conv_cancel();
 }

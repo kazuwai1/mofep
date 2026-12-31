@@ -75,7 +75,8 @@
  */
 #include <anthy/anthy.h>
 #include "anthy_bridge.h"
-#include "mofep.h"	/* ACT_* / EDIT_MAX / MAX_SEG / externs */
+#include "mofep.h"
+#include "mofep_fp.h"	/* ACT_* / EDIT_MAX / MAX_SEG / externs */
 
 extern anthy_context_t myfep_ac; /* libanthy type: kept out of mofep.h */
 
@@ -186,6 +187,9 @@ static int conv_start(const char *edit)
 	int i;
 
 	conv_list = 0;
+	#ifndef CONV_HOST_TEST
+	fp_invalidate_conversion();
+	#endif
 	if (!engine_ready || !myfep_ac || !edit[0])
 		return 0;
 	/* gas23 guard: arena bump usage grows roughly 6KB per kana
@@ -1314,4 +1318,93 @@ int c_conv_action(int action, char *edit, char *out)
 		return 1;
 	}
 	return 0;
+}
+
+/* ---------- FP engine adapter (mofep_fp.c) ---------- */
+
+static int fp_map_cand(int cand)
+{
+	switch (cand) {
+	case FP_CAND_UNCONVERTED: return NTH_UNCONVERTED_CANDIDATE;
+	case FP_CAND_HIRAGANA:    return NTH_HIRAGANA_CANDIDATE;
+	case FP_CAND_KATAKANA:    return NTH_KATAKANA_CANDIDATE;
+	case FP_CAND_HALFKANA:    return NTH_HALFKANA_CANDIDATE;
+	default:                  return cand;
+	}
+}
+
+int fp_engine_set_string(const char *sjis_reading)
+{
+	char euc[512];
+	long fail_before;
+	if (!engine_ready || !myfep_ac || !sjis_reading ||
+	    !sjis_reading[0] || slen(sjis_reading) > 128)
+		return -1;
+	anthy_bridge_sjis_to_euc(sjis_reading, euc, sizeof euc);
+	fail_before = shim_arena_fail();
+	if (anthy_set_string(myfep_ac, euc) != 0)
+		return -1;
+	if (shim_arena_fail() != fail_before)
+		return -1;
+	return 0;
+}
+
+int fp_engine_nr_segment(void)
+{
+	struct anthy_conv_stat st;
+	if (!engine_ready || !myfep_ac)
+		return 0;
+	anthy_get_stat(myfep_ac, &st);
+	return st.nr_segment;
+}
+
+int fp_engine_nr_candidate(int seg)
+{
+	return seg_nr_cand(seg);
+}
+
+int fp_engine_seg_len(int seg)
+{
+	struct anthy_segment_stat ss;
+	if (!engine_ready || !myfep_ac ||
+	    anthy_get_segment_stat(myfep_ac, seg, &ss) != 0)
+		return 0;
+	return ss.seg_len;
+}
+
+int fp_engine_get_segment(int seg, int cand, char *buf, int bufsize)
+{
+	if (!engine_ready || !myfep_ac || !buf || bufsize <= 0)
+		return -1;
+	return seg_sjis(seg, fp_map_cand(cand), buf, bufsize);
+}
+
+int fp_engine_resize(int seg, int delta)
+{
+	int before_len, before_nseg;
+	if (!engine_ready || !myfep_ac)
+		return 0;
+	before_len = fp_engine_seg_len(seg);
+	before_nseg = fp_engine_nr_segment();
+	if (delta < 0 && before_len <= 1)
+		return 0;
+	if (delta > 0 && seg >= before_nseg - 1)
+		return 0;
+	anthy_resize_segment(myfep_ac, seg, delta);
+	return fp_engine_seg_len(seg) != before_len ||
+	       fp_engine_nr_segment() != before_nseg;
+}
+
+void fp_engine_commit_all(const int *cand, int nseg)
+{
+	int i;
+	if (!engine_ready || !myfep_ac)
+		return;
+	for (i = 0; i < nseg; i++)
+		anthy_commit_segment(myfep_ac, i, fp_map_cand(cand[i]));
+}
+
+void fp_engine_cancel(void)
+{
+	/* libanthy context is replaced by the next set_string */
 }

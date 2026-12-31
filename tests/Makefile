@@ -48,9 +48,9 @@ vpath %.c $(ANTHY_SRC)/src-main $(ANTHY_SRC)/src-splitter \
 	$(ANTHY_SRC)/src-worddic $(ANTHY_SRC)/src-ordering \
 	$(ANTHY_SRC)/src-diclib
 
-.PHONY: test test-keybind test-forced test-romaji test-startup test-anthy update-expected clean
+.PHONY: test test-keybind test-forced test-romaji test-startup test-anthy test-fp update-expected clean
 
-test: test-keybind test-forced test-romaji test-startup test-anthy
+test: test-keybind test-forced test-romaji test-startup test-anthy test-fp
 	@echo "== all tests passed =="
 
 test-keybind: $(BUILD)/test_keybind
@@ -64,6 +64,9 @@ test-romaji:
 
 test-startup:
 	python3 test_startup_display.py ..
+
+test-fp: $(BUILD)/test_fp
+	./$(BUILD)/test_fp
 
 test-anthy: $(BUILD)/test_anthy_dump
 	./$(BUILD)/test_anthy_dump $(DIC) > $(BUILD)/anthy_dump.out
@@ -84,6 +87,10 @@ $(BUILD)/test_forced: test_forced.c ../mofep_conv.c ../mofep.h
 	$(CC) $(CFLAGS) -DCONV_HOST_TEST \
 		-I$(ANTHY_SRC) -I.. \
 		-o $@ test_forced.c ../mofep_conv.c
+
+$(BUILD)/test_fp: test_fp.c ../mofep_fp.c ../mofep_fp.h ../mofep.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -DFP_HOST_TEST -I.. -o $@ test_fp.c ../mofep_fp.c
 
 $(BUILD)/test_anthy_dump: test_anthy_dump.c ../anthy_bridge.c ../anthy_bridge.h \
 		$(BUILD)/libanthy_host.a
