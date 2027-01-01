@@ -3,11 +3,12 @@
 #   make            -> mofepa.sys (X-format device driver, libanthy)
 #   make ENGINE=rk  -> mofepc.sys (libRK/Canna build)
 #   make ENGINE=sj3 -> mofeps.sys (sj3/libsj3anthy build)
+#   make ENGINE=mzcjr -> mofepm.sys (Mzcjr/libmzcjr build)
 #   make test       -> host test suite in tests/
 #   make clean
 #
 # FP call trace debug build (SX-WINDOW diagnosis, banner
-# "0.4+fpdebug", readout with fpget.x): add FP_TRACE=1, e.g.
+# "0.5+fpdebug", readout with fpget.x): add FP_TRACE=1, e.g.
 #   rm -f mofepa.sys && make FP_TRACE=1 ANTHY_DIR=libanthy
 #   make fpget.x
 # Make does not track flag changes, so remove the .sys first
@@ -116,10 +117,29 @@ SJ3_DRIVER_SRCS := mofep.S mofep_dic_sj3.c mofep_sj3.c mofep_conv.c mofep_fp.c \
         mofep_keybind.c mofep_shim_sj3.c mofep_runtime.c anthy_bridge.c \
         $(TRACE_SRCS)
 
+# ---- Mzcjr build: make ENGINE=mzcjr -> mofepm.sys ----
+# Mzcjr (Mozc-style engine) is a separate project, referenced
+# as a git submodule at mzcjr-x68k/ like sj3.  Override
+# MZCJR_DIR for a sibling checkout:
+#   make ENGINE=mzcjr MZCJR_DIR=../mzcjr-x68k
+# Built as an archive (libanthy way): libmzcjr.a plus the
+# Anthy-compatible public header under $(MZCJR_DIR)/include.
+# The main dictionary (MZCJR.DIC) is not loaded into memory;
+# it is opened at installation and buckets are read on demand.
+# The engine is Shift_JIS native, so anthy_bridge.c is not
+# linked (identity bridge in mofep_shim_mzcjr.c).
+MZCJR_DIR ?= mzcjr-x68k
+LIBMZCJR  ?= $(MZCJR_DIR)/libmzcjr.a
+MZCJR_DRIVER_SRCS := mofep.S mofep_dic_mzcjr.c mofep_mzcjr.c mofep_conv.c mofep_fp.c \
+        mofep_keybind.c mofep_shim_mzcjr.c mofep_runtime.c \
+        $(TRACE_SRCS)
+
 ifeq ($(ENGINE),rk)
 all: mofepc.sys
 else ifeq ($(ENGINE),sj3)
 all: mofeps.sys
+else ifeq ($(ENGINE),mzcjr)
+all: mofepm.sys
 else
 all: mofepa.sys
 endif
@@ -152,6 +172,15 @@ mofeps.sys: $(SJ3_DRIVER_SRCS) $(HDRS) mofep.ld $(LIBSJ3)
 	ls -l $@
 	md5sum $@
 
+$(LIBMZCJR):
+	$(MAKE) -C $(MZCJR_DIR) $(if $(ELF2X68K),ELF2X68K=$(ELF2X68K))
+
+mofepm.sys: $(MZCJR_DRIVER_SRCS) $(HDRS) mofep.ld $(LIBMZCJR)
+	$(CC) $(CFLAGS) $(CFLAGS_C) -DMOFEP_ENGINE_MZCJR -I$(MZCJR_DIR)/include \
+		$(LDFLAGS) $(MZCJR_DRIVER_SRCS) $(LIBMZCJR) -lgcc -o $@
+	ls -l $@
+	md5sum $@
+
 test:
 	$(MAKE) -C tests test ANTHY_DIR=$(abspath $(ANTHY_DIR))
 
@@ -166,7 +195,7 @@ fpget.x: fpget.c mofep_fptrace.h
 	md5sum $@
 
 clean:
-	rm -f mofepa.sys mofepa.sys.elf mofepc.sys mofepc.sys.elf mofeps.sys mofeps.sys.elf
+	rm -f mofepa.sys mofepa.sys.elf mofepc.sys mofepc.sys.elf mofeps.sys mofeps.sys.elf mofepm.sys mofepm.sys.elf
 	rm -f fpget.x fpget.x.elf
 	rm -rf rk-obj
 	$(MAKE) -C tests clean

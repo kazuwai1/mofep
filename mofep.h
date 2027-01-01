@@ -26,7 +26,7 @@
 /* Release version (0.1 start, decided 2026-12-22).  The GAS
  * startup banner in mofep.S spells the same version out in its
  * string (it cannot include this header); keep the two in sync. */
-#define MOFEP_VERSION "0.4"
+#define MOFEP_VERSION "0.5"
 
 /* ---- key-definition function ids (mofep_keybind.c) ---- */
 #define KB_NFUNC 19
@@ -113,6 +113,9 @@ enum {
 #define MAX_SEG 64	/* max conversion segments (mofep_conv.c) */
 #ifdef MOFEP_ENGINE_SJ3
 #define ARENA_SIZE (16L * 1024) /* sj3 core malloc arena (mofep_sj3.c) */
+#elif defined(MOFEP_ENGINE_MZCJR)
+#define ARENA_SIZE (16L * 1024) /* shim safety arena; libmzcjr work
+				   buffer is separate (mofep_mzcjr.c) */
 #else
 #define ARENA_SIZE (512L * 1024) /* libanthy malloc arena (mofep_anthy.c) */
 #endif

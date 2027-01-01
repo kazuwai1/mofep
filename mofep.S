@@ -4228,17 +4228,19 @@ L_psm_print:
 L_psm_ret:
 	rts
 #if defined(MOFEP_FP_TRACE) && defined(MOFEP_ENGINE_RK)
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.4+fpdebug\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.5+fpdebug\r\n"
 #elif defined(MOFEP_FP_TRACE) && defined(MOFEP_ENGINE_SJ3)
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.4+fpdebug\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.5+fpdebug\r\n"
 #elif defined(MOFEP_FP_TRACE)
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.4+fpdebug\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.5+fpdebug\r\n"
 #elif defined(MOFEP_ENGINE_RK)
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.4\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/C for X68000 version 0.5\r\n"
 #elif defined(MOFEP_ENGINE_SJ3)
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.4\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/S for X68000 version 0.5\r\n"
+#elif defined(MOFEP_ENGINE_MZCJR)
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/M for X68000 version 0.5\r\n"
 #else
-str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.4\r\n"
+str_startup:	.ascii	"\r\nJapanese Front-End Processor MoFEP/A for X68000 version 0.5\r\n"
 #endif
 	.byte	0
 	.balign	2

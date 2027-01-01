@@ -3,6 +3,17 @@
 MoFEP の変更履歴です。バージョン番号は `mofep.h` の
 `MOFEP_VERSION` と起動バナーの表示で管理します。
 
+## 0.5
+
+- Mzcjr版 `mofepm.sys`（MoFEP/M、`make ENGINE=mzcjr`）を追加。
+  Mozc風の変換モデル（単語コスト＋品詞連接コスト、ラティス上の
+  ビーム探索）をMC68000向けに再実装した libmzcjr
+  （mzcjr-x68k を git submodule として参照）を使う。メイン辞書
+  `MZCJR.DIC`（M68D形式、Mozc OSS辞書から生成）は開いて保持し
+  バケット単位でキャッシュ、ユーザー辞書 `/U`・学習 `/L` は
+  遅延オープン（無ければ自動作成）。候補順・文節区切りの学習、
+  日本語FPコールにも対応
+
 ## 0.4
 
 - 日本語FPコール（DOS `_KNJCTRL`）を拡張し、文字列変換、

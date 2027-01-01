@@ -61,20 +61,25 @@ header = read("mofep.h")
 # English form; version in sync with header.
 contains(
     gas,
-    '"\\r\\nJapanese Front-End Processor MoFEP/A for X68000 version 0.4\\r\\n"',
+    '"\\r\\nJapanese Front-End Processor MoFEP/A for X68000 version 0.5\\r\\n"',
     "anthy banner with leading newline",
 )
 contains(
     gas,
-    '"\\r\\nJapanese Front-End Processor MoFEP/C for X68000 version 0.4\\r\\n"',
+    '"\\r\\nJapanese Front-End Processor MoFEP/C for X68000 version 0.5\\r\\n"',
     "canna banner with leading newline",
 )
 contains(
     gas,
-    '"\\r\\nJapanese Front-End Processor MoFEP/S for X68000 version 0.4\\r\\n"',
+    '"\\r\\nJapanese Front-End Processor MoFEP/S for X68000 version 0.5\\r\\n"',
     "sj3 banner with leading newline",
 )
-contains(header, '#define MOFEP_VERSION "0.4"', "version")
+contains(
+    gas,
+    '"\\r\\nJapanese Front-End Processor MoFEP/M for X68000 version 0.5\\r\\n"',
+    "mzcjr banner with leading newline",
+)
+contains(header, '#define MOFEP_VERSION "0.5"', "version")
 not_contains(gas, "MYFEP_ANTHY", "old debug banner")
 
 # /V parsing sets the shared flag; role lines print only under

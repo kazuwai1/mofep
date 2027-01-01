@@ -7,3 +7,6 @@
 [submodule "sj3-x68k"]
 	path = sj3-x68k
 	url = https://github.com/kazuwai1/sj3-x68k.git
+[submodule "mzcjr-x68k"]
+	path = mzcjr-x68k
+	url = https://github.com/kazuwai1/mzcjr-x68k.git
